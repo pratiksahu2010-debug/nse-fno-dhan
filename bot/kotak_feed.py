@@ -91,10 +91,10 @@ class KotakFeed:
                     continue
                 # Exchange timestamps are preferred; receipt time is not substituted
                 # when the SDK message does not carry a valid exchange timestamp.
-                raw_ts = (getattr(message, "exchange_timestamp", None)
-                          or getattr(message, "timestamp", None))
-                if raw_ts is None:
-                    raw_ts = time.time()
+                raw_ts = getattr(message, "last_update_time", None)
+                if raw_ts is None or int(raw_ts) <= 0:
+                    # Do not manufacture exchange freshness from local receipt time.
+                    continue
                 epoch = self._epoch(raw_ts)
                 tick = {
                     "type": "sf", "symbol": symbol, "ltp": float(price),
