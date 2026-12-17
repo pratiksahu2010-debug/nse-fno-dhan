@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -31,7 +32,7 @@ class KotakTokenManager:
                  store=None, client_factory=None):
         self.consumer_key = str(consumer_key or "").strip()
         self.mobile_number = str(mobile_number or "").strip()
-        self.ucc = str(ucc or "").strip()
+        self.ucc = str(ucc or "").strip().upper()
         self.mpin = str(mpin or "").strip()
         self.totp_secret = str(totp_secret or "").replace(" ", "").strip()
         self.store = store
@@ -49,6 +50,10 @@ class KotakTokenManager:
             raise RuntimeError(
                 "Set KOTAK_CONSUMER_KEY, KOTAK_MOBILE_NUMBER, KOTAK_UCC, "
                 "KOTAK_MPIN and KOTAK_TOTP_SECRET in Render"
+            )
+        if not re.fullmatch("[A-Z0-9]+", self.ucc):
+            raise RuntimeError(
+                "KOTAK_UCC must contain only letters and numbers; copy the Client Code from Kotak Neo Profile"
             )
         if self.token and self.expires_at and (
             self.expires_at - datetime.now(timezone.utc)
