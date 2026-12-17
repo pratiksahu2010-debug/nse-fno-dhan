@@ -55,3 +55,7 @@ The integration uses the official `kotakneoapi==3.0.13` SDK:
 Use the existing Render web service and existing PostgreSQL/Neon database. Do not create a replacement Render service or reset the database. Add the five Kotak credentials directly in the existing Render service's Environment page, then deploy the reviewed migration branch after CI and smoke tests pass.
 
 API reference audit and implementation notes: [KOTAK_API_REFERENCE.md](KOTAK_API_REFERENCE.md)\n\nOfficial SDK and documentation: https://github.com/Kotak-Neo/kotak-neo-python
+
+## Render Free market-hours wake-up
+
+The repository includes `.github/workflows/render-market-hours-keepalive.yml`. GitHub Actions calls the existing empty `/ping` endpoint every five minutes on weekdays from 09:00 to 15:40 India time (UTC schedule), waking the embedded scanner before the NSE session and keeping the Render Free web service active during market hours. The endpoint returns HTTP 204 and sends no Telegram message. GitHub scheduled workflows can be delayed or disabled by GitHub inactivity policies; this is a best-effort Free-plan workaround, not an always-on guarantee. For reliable unattended operation, use an always-on Render instance or a dedicated background worker and retain the database lease as the single-scanner guard.
