@@ -1,0 +1,32 @@
+name: Render market-hours keepalive
+
+on:
+  schedule:
+    # Wake the Render Free web service before NSE opens, then keep it awake
+    # through the trading session. GitHub cron uses UTC.
+    - cron: "*/5 3-9 * * 1-5"
+    - cron: "0,5,10 10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-market-hours-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake scanner and verify empty keepalive response
+        env:
+          BOT_URL: https://nse-fno-dhan.onrender.com
+        run: |
+          set -eu
+          code="$(curl --silent --show-error --max-time 20 \
+            --output /dev/null --write-out '%{http_code}' \
+            "${BOT_URL}/ping")"
+          echo "Render /ping HTTP status: ${code}"
+          test "${code}" = "204"
