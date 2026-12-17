@@ -305,7 +305,7 @@ async def _scan(cfg, db):
         while not in_session():
             update_runtime(state="waiting_for_session", lease_active=True,
                            last_heartbeat_at=datetime.now(IST).isoformat(), feed_connected=False)
-            refreshed = await asyncio.to_thread(db.get_fyers_access_token)
+            refreshed = await asyncio.to_thread(db.get_kotak_access_token)
             if not refreshed:
                 refreshed = await asyncio.to_thread(token_manager.ensure_token)
             if refreshed != token:
@@ -552,7 +552,7 @@ async def _scan(cfg, db):
 
             if now_mono - last_token_check >= 20:
                 last_token_check = now_mono
-                refreshed = await asyncio.to_thread(db.get_fyers_access_token)
+                refreshed = await asyncio.to_thread(db.get_kotak_access_token)
                 if not refreshed:
                     refreshed = await asyncio.to_thread(token_manager.ensure_token)
                 if refreshed != token:
