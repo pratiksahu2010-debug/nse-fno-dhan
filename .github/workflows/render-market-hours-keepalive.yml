@@ -4,7 +4,8 @@ on:
   schedule:
     # Wake the Render Free web service before NSE opens, then keep it awake
     # through the trading session. GitHub cron uses UTC.
-    - cron: "*/5 3-9 * * 1-5"
+    - cron: "30,35,40,45,50,55 3 * * 1-5"
+    - cron: "*/5 4-9 * * 1-5"
     - cron: "0,5,10 10 * * 1-5"
   workflow_dispatch:
 
