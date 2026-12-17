@@ -89,9 +89,7 @@ class KotakOptionSelector:
             response = self.client.expiries(
                 exchange="nse_fo", underlying=details["underlying"], instrument_type="option"
             )
-            data = response.get("data") if isinstance(response, dict) else None
-            if isinstance(data, dict):
-                data = data.get("expiry") or data.get("expiries") or []
+            data = response.get("expiries") if isinstance(response, dict) else None
             for item in data or []:
                 label = str(item.get("expiry") if isinstance(item, dict) else item)[:10]
                 try:
