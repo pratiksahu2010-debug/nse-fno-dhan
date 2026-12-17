@@ -32,9 +32,9 @@ The scanner generates the current six-digit TOTP from the setup secret, calls `t
 
 ## Kotak market-data integration
 
-The integration uses the official `kotakneoapi==3.0.14` SDK:
+The integration uses the official `kotakneoapi==3.0.13` SDK:
 
-- SFeed async WebSocket with one batched subscription for the 100 underlying instruments.
+- SFeed async WebSocket with batched equity subscriptions and the dedicated typed index subscription for NIFTY and BANKNIFTY.
 - Kotak NSE cash and F&O scrip-master CSVs for current instrument tokens, symbols, expiry dates and official lot sizes.
 - Kotak historical data for 5-minute and daily candles.
 - Kotak expiries and option-chain APIs, followed by live quote/depth checks for option bid/ask spread, volume and open-interest filters.
@@ -54,4 +54,4 @@ The integration uses the official `kotakneoapi==3.0.14` SDK:
 
 Use the existing Render web service and existing PostgreSQL/Neon database. Do not create a replacement Render service or reset the database. Add the five Kotak credentials directly in the existing Render service's Environment page, then deploy the reviewed migration branch after CI and smoke tests pass.
 
-Official SDK and documentation: https://github.com/Kotak-Neo/kotak-neo-python
+API reference audit and implementation notes: [KOTAK_API_REFERENCE.md](KOTAK_API_REFERENCE.md)\n\nOfficial SDK and documentation: https://github.com/Kotak-Neo/kotak-neo-python
