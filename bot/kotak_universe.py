@@ -28,7 +28,7 @@ def _expiry(value):
         if raw <= 0:
             return None
         # Kotak NSE F&O expiry is epoch with this documented offset.
-        return datetime.fromtimestamp(raw - 315511200, timezone.utc).astimezone(IST).date().isoformat()
+        return datetime.fromtimestamp(raw + 315511200, timezone.utc).astimezone(IST).date().isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
 
