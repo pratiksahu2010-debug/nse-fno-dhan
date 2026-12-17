@@ -1,15 +1,11 @@
 from psycopg_pool import ConnectionPool
 import json
 from urllib.parse import urlsplit
+from psycopg.conninfo import conninfo_to_dict
 
 
 def normalize_database_url(value):
-    """Normalize a PostgreSQL URL copied into an environment variable.
-
-    Render values are passed verbatim. Accidentally surrounding the URL with
-    shell-style quotes makes libpq parse the quote as part of a conninfo key.
-    Strip only balanced outer quotes; never log or include the URL in errors.
-    """
+    """Normalize PostgreSQL URLs and preserve valid libpq keyword DSNs."""
     dsn = str(value or "").strip()
     while len(dsn) >= 2 and dsn[0] == dsn[-1] and dsn[0] in {"'", '"'}:
         dsn = dsn[1:-1].strip()
@@ -17,6 +13,20 @@ def normalize_database_url(value):
         dsn = "postgresql://" + dsn[len("postgres://"):]
     if not dsn:
         raise ValueError("DATABASE_URL is required")
+
+    if "://" not in dsn:
+        # Existing callers/tests may supply a libpq conninfo string (for
+        # example make_conninfo(...)); validate it without echoing credentials.
+        try:
+            options = conninfo_to_dict(dsn)
+            if not (options.get("dbname") or options.get("service")):
+                raise ValueError
+        except Exception:
+            raise ValueError(
+                "DATABASE_URL must be a valid PostgreSQL URL or libpq connection string"
+            ) from None
+        return dsn
+
     try:
         parsed = urlsplit(dsn)
         valid = (
@@ -24,7 +34,6 @@ def normalize_database_url(value):
             and bool(parsed.hostname)
             and bool(parsed.path.strip("/"))
         )
-        # Force validation of malformed ports without exposing the DSN.
         _ = parsed.port
     except ValueError:
         valid = False
