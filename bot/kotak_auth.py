@@ -78,7 +78,7 @@ class KotakTokenManager:
             self.client, self.token, self.expires_at = client, token, expiry
             if self.store is not None:
                 # Reuse the existing token table; no schema reset or table rewrite.
-                self.store.save_fyers_access_token(token, expiry)
+                self.store.save_kotak_access_token(token, expiry)
             log.info("Kotak Neo session authenticated; expiry=%s", expiry.isoformat())
             return token
         except RuntimeError:
