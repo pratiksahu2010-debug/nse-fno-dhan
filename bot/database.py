@@ -1,11 +1,44 @@
 from psycopg_pool import ConnectionPool
 import json
+from urllib.parse import urlsplit
+
+
+def normalize_database_url(value):
+    """Normalize a PostgreSQL URL copied into an environment variable.
+
+    Render values are passed verbatim. Accidentally surrounding the URL with
+    shell-style quotes makes libpq parse the quote as part of a conninfo key.
+    Strip only balanced outer quotes; never log or include the URL in errors.
+    """
+    dsn = str(value or "").strip()
+    while len(dsn) >= 2 and dsn[0] == dsn[-1] and dsn[0] in {"'", '"'}:
+        dsn = dsn[1:-1].strip()
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://"):]
+    if not dsn:
+        raise ValueError("DATABASE_URL is required")
+    try:
+        parsed = urlsplit(dsn)
+        valid = (
+            parsed.scheme in {"postgres", "postgresql"}
+            and bool(parsed.hostname)
+            and bool(parsed.path.strip("/"))
+        )
+        # Force validation of malformed ports without exposing the DSN.
+        _ = parsed.port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            "DATABASE_URL must be a valid PostgreSQL URL; remove surrounding quotes "
+            "and use the complete Neon connection string"
+        )
+    return dsn
 
 
 class Store:
     def __init__(self, dsn):
-        if not dsn:
-            raise ValueError("DATABASE_URL required")
+        dsn = normalize_database_url(dsn)
         self.pool = ConnectionPool(
             dsn, min_size=1, max_size=4, open=True,
             kwargs={"autocommit": True, "connect_timeout": 10},
