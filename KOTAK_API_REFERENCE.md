@@ -37,10 +37,6 @@ This document records the official API references used by the Kotak Neo adapter 
    https://github.com/Kotak-Neo/Kotak-Neo/blob/main/docs/market-data-apis/option-chain.md  
    Documents the option-chain endpoint, the required exchange and underlying, optional ISO expiry and instrument type, and `count` as a multiple of 10. The documented response exposes instrument, quote, and open-interest data.
 
-7. **Kotak SDK v3.0.13 option-chain implementation reference**  
-   https://github.com/Kotak-Neo/kotak-neo-python/blob/v3.0.13/neo_api_client/neo_api.py  
-   Use the session-provided base URL and the SDK's supported market-data methods; do not hard-code a production host from examples.
-
 ## Implementation requirements derived from the references
 
 ### Authentication
