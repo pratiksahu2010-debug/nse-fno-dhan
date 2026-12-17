@@ -16,6 +16,16 @@ class KotakFeed:
         self.instruments = list(instruments)
         self.queue = queue
         self._symbol_by_token = {str(x["security_id"]): x["symbol"] for x in self.instruments}
+        # Kotak accepts both numeric cash-master tokens and display names for indices.
+        for item in self.instruments:
+            if item.get("instrument_type") == "INDEX":
+                underlying = str(item.get("underlying", "")).upper()
+                aliases = {
+                    "NIFTY": ("Nifty 50", "NIFTY 50"),
+                    "BANKNIFTY": ("Nifty Bank", "NIFTY BANK"),
+                }.get(underlying, ())
+                for alias in aliases:
+                    self._symbol_by_token[alias] = item["symbol"]
         self._expected_symbols = {x["symbol"] for x in self.instruments}
         self.connected = threading.Event()
         self.subscription_requested = threading.Event()
