@@ -330,7 +330,10 @@ def _health_diagnostics():
         health_status = "kotak_auth_generation_pending"
         healthy = base_healthy
     elif market["is_open"] and scanner["scanner_ready"]:
-        health_status = "healthy_market_open"
+        if scanner.get("symbol_coverage_status") == "complete":
+            health_status = "healthy_market_open"
+        else:
+            health_status = "healthy_market_open_partial_coverage"
         healthy = True
     elif market["is_open"]:
         health_status = "degraded_market_open"
