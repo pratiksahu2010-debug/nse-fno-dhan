@@ -76,6 +76,10 @@ class Store:
                     access_token TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
                     data_valid_until TIMESTAMPTZ,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
+                c.execute("""CREATE TABLE IF NOT EXISTS kotak_auth(
+                    id SMALLINT PRIMARY KEY CHECK (id = 1),
+                    access_token TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now())""")
                 c.execute("ALTER TABLE dhan_auth ADD COLUMN IF NOT EXISTS data_valid_until TIMESTAMPTZ")
                 c.execute("""CREATE TABLE IF NOT EXISTS scanner_leases(
                     lease_name TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
@@ -175,6 +179,24 @@ class Store:
             return c.execute("""SELECT expires_at, updated_at, expires_at > now(),
                 data_valid_until, data_valid_until > now()
                 FROM dhan_auth WHERE id=1""").fetchone()
+
+    def save_kotak_access_token(self, token, expires_at):
+        with self.pool.connection() as c:
+            c.execute("""INSERT INTO kotak_auth(id, access_token, expires_at, updated_at)
+                VALUES (1, %s, %s, now())
+                ON CONFLICT (id) DO UPDATE SET access_token=EXCLUDED.access_token,
+                expires_at=EXCLUDED.expires_at, updated_at=now()""", (token, expires_at))
+
+    def get_kotak_access_token(self):
+        with self.pool.connection() as c:
+            row = c.execute("""SELECT access_token FROM kotak_auth
+                WHERE id=1 AND expires_at > now() + interval '30 seconds'""").fetchone()
+        return row[0] if row else None
+
+    def kotak_token_status(self):
+        with self.pool.connection() as c:
+            return c.execute("""SELECT expires_at, updated_at FROM kotak_auth
+                WHERE id=1 AND expires_at > now()""").fetchone()
 
     def save_fyers_access_token(self, token, expires_at):
         with self.pool.connection() as c:

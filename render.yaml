@@ -1,7 +1,7 @@
 services:
-  # Existing Render web service runs the Dhan auth manager and scanner in one process.
+  # Existing Render web service runs the Kotak Neo auth manager and scanner in one process.
   - type: web
-    name: nse-fno-fyers-liquidity-bot
+    name: nse-fno-dhan
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
@@ -11,13 +11,17 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false
-      - key: DHAN_CLIENT_ID
+      - key: KOTAK_CONSUMER_KEY
         sync: false
-      - key: DHAN_PIN
+      - key: KOTAK_MOBILE_NUMBER
         sync: false
-      - key: DHAN_TOTP_SECRET
+      - key: KOTAK_UCC
         sync: false
-      - key: DHAN_SUBSCRIPTION_LIMIT
+      - key: KOTAK_MPIN
+        sync: false
+      - key: KOTAK_TOTP_SECRET
+        sync: false
+      - key: KOTAK_SUBSCRIPTION_LIMIT
         value: "100"
       - key: TELEGRAM_BOT_TOKEN
         sync: false

@@ -1,0 +1,224 @@
+"""Kotak Neo v3 async SFeed bridged to the scanner's bounded asyncio queue."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+
+log = logging.getLogger("nse-fno.kotak-feed")
+
+
+class KotakFeed:
+    def __init__(self, client, instruments, queue, max_pending_callbacks=32768):
+        self.client = client
+        self.instruments = list(instruments)
+        self.queue = queue
+        self._symbol_by_token = {str(x["security_id"]): x["symbol"] for x in self.instruments}
+        # Kotak accepts both numeric cash-master tokens and display names for indices.
+        for item in self.instruments:
+            if item.get("instrument_type") == "INDEX":
+                underlying = str(item.get("underlying", "")).upper()
+                aliases = {
+                    "NIFTY": ("Nifty 50", "NIFTY 50"),
+                    "BANKNIFTY": ("Nifty Bank", "NIFTY BANK"),
+                }.get(underlying, ())
+                for alias in aliases:
+                    self._symbol_by_token[alias] = item["symbol"]
+        self._expected_symbols = {x["symbol"] for x in self.instruments}
+        self.connected = threading.Event()
+        self.subscription_requested = threading.Event()
+        self.subscription_ack_count = 0
+        self.subscription_ack_status = None
+        self.subscription_error = None
+        self.dropped_ticks = 0
+        self.tick_count = 0
+        self.last_tick_monotonic = None
+        self.last_tick_epoch = None
+        self.last_subscription_ok_epoch = None
+        self.reconnect_count = 0
+        self.last_disconnect_reason = None
+        self._symbol_tick_counts = {}
+        self._symbol_last_tick_epoch = {}
+        self._unexpected_symbols = set()
+        self._lock = threading.Lock()
+        self._pending = threading.BoundedSemaphore(max(1, int(max_pending_callbacks)))
+        self._loop = None
+        self._feed_loop = None
+        self._feed_task = None
+        self._thread = None
+        self._stop = threading.Event()
+        self._ws = None
+
+    @staticmethod
+    def _epoch(value):
+        if isinstance(value, (int, float)):
+            return float(value) / 1000 if float(value) > 10_000_000_000 else float(value)
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp.timestamp()
+
+    def _record_drop(self):
+        with self._lock:
+            self.dropped_ticks += 1
+            count = self.dropped_ticks
+        if count == 1 or count % 1000 == 0:
+            log.error("Kotak SFeed queue overloaded; dropped_ticks=%d", count)
+
+    def _put(self, tick):
+        try:
+            self.queue.put_nowait(tick)
+        except asyncio.QueueFull:
+            self._record_drop()
+        finally:
+            self._pending.release()
+
+    async def _consume(self):
+        from neo_api_client.websocket.feed import WsToken, SFeedScrip, SFeedScripLite, SFeedIndex
+        tokens = [WsToken("nse_cm" if str(x.get("exchange_segment")) == "nse_cm"
+                          else str(x.get("exchange_segment", "nse_cm")),
+                          str(x["security_id"])) for x in self.instruments]
+        async with self.client.create_websocket() as ws:
+            self._ws = ws
+            self.connected.set()
+            await ws.subscribe_scrips(tokens)
+            self.subscription_requested.set()
+            with self._lock:
+                self.subscription_ack_status = "subscription_sent"
+            async for message in ws:
+                if self._stop.is_set():
+                    break
+                if not isinstance(message, (SFeedScrip, SFeedScripLite, SFeedIndex)):
+                    continue
+                token = str(getattr(message, "instrument_token", "") or "")
+                symbol = self._symbol_by_token.get(token)
+                if not symbol:
+                    with self._lock:
+                        self._unexpected_symbols.add(token or "unknown")
+                    continue
+                price = getattr(message, "last_traded_price", None)
+                if price is None or float(price) <= 0:
+                    continue
+                # Exchange timestamps are preferred; receipt time is not substituted
+                # when the SDK message does not carry a valid exchange timestamp.
+                raw_ts = (getattr(message, "last_update_time", None)
+                          or getattr(message, "last_trade_time", None))
+                if raw_ts is None or int(raw_ts) <= 0:
+                    # Do not manufacture exchange freshness from local receipt time.
+                    continue
+                epoch = self._epoch(raw_ts)
+                tick = {
+                    "type": "sf", "symbol": symbol, "ltp": float(price),
+                    "volume": getattr(message, "volume_traded_today", None),
+                    "timestamp": epoch, "exch_feed_time": epoch,
+                }
+                with self._lock:
+                    self.tick_count += 1
+                    self.last_tick_epoch = epoch
+                    self.last_tick_monotonic = time.monotonic()
+                    self._symbol_tick_counts[symbol] = self._symbol_tick_counts.get(symbol, 0) + 1
+                    self._symbol_last_tick_epoch[symbol] = epoch
+                    if self.subscription_ack_count == 0:
+                        self.subscription_ack_count = 1
+                        self.subscription_ack_status = "first_tick_received"
+                        self.last_subscription_ok_epoch = epoch
+                if not self._pending.acquire(blocking=False):
+                    self._record_drop()
+                    continue
+                try:
+                    self._loop.call_soon_threadsafe(self._put, tick)
+                except RuntimeError:
+                    self._pending.release()
+                    self._record_drop()
+        self.connected.clear()
+
+    def _runner(self):
+        loop = asyncio.new_event_loop()
+        self._feed_loop = loop
+        asyncio.set_event_loop(loop)
+        try:
+            self._feed_task = loop.create_task(self._consume())
+            loop.run_until_complete(self._feed_task)
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            if not self._stop.is_set():
+                self.subscription_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+                self.last_disconnect_reason = self.subscription_error
+                log.error("Kotak SFeed stopped: %s", type(exc).__name__)
+        finally:
+            self.connected.clear()
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+            self._feed_loop = None
+            self._feed_task = None
+
+    def start(self, loop):
+        self._loop = loop
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._runner, name="kotak-sfeed", daemon=True)
+        self._thread.start()
+
+    def restart(self, loop):
+        self.stop()
+        with self._lock:
+            self.reconnect_count += 1
+            self.subscription_ack_count = 0
+            self.subscription_ack_status = None
+            self.subscription_error = None
+            self.last_tick_epoch = None
+            self.last_tick_monotonic = None
+            self._symbol_tick_counts.clear()
+            self._symbol_last_tick_epoch.clear()
+            self._unexpected_symbols.clear()
+        self.subscription_requested.clear()
+        self.start(loop)
+
+    def stop(self):
+        self._stop.set()
+        self.connected.clear()
+        loop, task = self._feed_loop, self._feed_task
+        if loop and task and not task.done():
+            loop.call_soon_threadsafe(task.cancel)
+        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=10)
+
+    def metrics(self):
+        with self._lock:
+            observed = set(self._symbol_tick_counts)
+            return {
+                "tick_count": self.tick_count,
+                "last_tick_monotonic": self.last_tick_monotonic,
+                "last_tick_epoch": self.last_tick_epoch,
+                "last_subscription_ok_epoch": self.last_subscription_ok_epoch,
+                "dropped_ticks": self.dropped_ticks,
+                "queue_size": self.queue.qsize(),
+                "expected_symbols": len(self._expected_symbols),
+                "symbols_seen": len(observed),
+                "symbols_missing": sorted(self._expected_symbols - observed),
+                "symbol_tick_counts": dict(self._symbol_tick_counts),
+                "symbol_last_tick_epoch": dict(self._symbol_last_tick_epoch),
+                "unexpected_symbols": sorted(self._unexpected_symbols),
+                "subscription_requested": self.subscription_requested.is_set(),
+                "subscription_ack_count": self.subscription_ack_count,
+                "subscription_ack_status": self.subscription_ack_status,
+                "first_tick_count": self.subscription_ack_count,
+                "subscription_status": self.subscription_ack_status,
+                "first_tick_epoch": self.last_subscription_ok_epoch,
+                "subscription_error": self.subscription_error,
+                "reconnect_count": self.reconnect_count,
+                "last_disconnect_reason": self.last_disconnect_reason,
+            }
+
+    def is_healthy(self, max_tick_age=120, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            return bool(self.connected.is_set() and self.subscription_ack_status == "first_tick_received"
+                        and self.last_tick_epoch is not None and now - self.last_tick_epoch <= max_tick_age
+                        and self.dropped_ticks == 0)

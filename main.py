@@ -13,7 +13,7 @@ from bot.config import Settings
 from bot.candles import CandleBuilder
 from bot.database import Store
 from bot.telegram import Telegram
-from bot.dhan_feed import DhanFeed
+from bot.kotak_feed import KotakFeed
 from bot.levels import previous_session_levels, previous_week_levels
 from bot.market import in_session, entry_cutoff_passed
 from bot.risk import build_plan
@@ -30,7 +30,7 @@ def _assert_no_dropped_feed_messages(metrics):
     dropped = int(metrics.get("dropped_ticks", 0) or 0)
     if dropped:
         raise RuntimeError(
-            f"Dhan feed dropped {dropped} messages; refusing to evaluate incomplete candles"
+            f"Kotak feed dropped {dropped} messages; refusing to evaluate incomplete candles"
         )
 
 
@@ -220,7 +220,7 @@ async def _reconnect_feed(feed, reason, max_attempts=6, sleep_fn=None, timeout=4
             raise gate.hit("websocket", kind)
         gate.check("websocket")
         delay = backoff_delay(attempt, 5, 120)
-        log.warning("Dhan WebSocket reconnect attempt=%d/%d retry_delay=%.0fs next_retry_at=%s reason=%s",
+        log.warning("Kotak WebSocket reconnect attempt=%d/%d retry_delay=%.0fs next_retry_at=%s reason=%s",
                     attempt, max_attempts, delay,
                     (datetime.now(IST) + timedelta(seconds=delay)).isoformat(timespec="seconds"), reason)
         feed.stop()
@@ -235,16 +235,16 @@ async def _reconnect_feed(feed, reason, max_attempts=6, sleep_fn=None, timeout=4
                 break
             if feed.is_healthy():
                 if metrics["unexpected_symbols"]:
-                    raise RuntimeError("Dhan delivered unexpected symbols outside the configured universe")
+                    raise RuntimeError("Kotak delivered unexpected symbols outside the configured universe")
                 gate.ok("websocket")
-                log.info("Dhan WebSocket recovered: fresh first-tick proof and fresh ticks")
+                log.info("Kotak WebSocket recovered: fresh first-tick proof and fresh ticks")
                 return
             await asyncio.sleep(0.25)
         reason = feed.metrics()["subscription_error"] or "no fresh acknowledgement and ticks before timeout"
     kind = classify(message=reason)
     if kind:
         raise gate.hit("websocket", kind)
-    raise RuntimeError(f"Dhan WebSocket did not recover after {max_attempts} attempts: {reason}")
+    raise RuntimeError(f"Kotak WebSocket did not recover after {max_attempts} attempts: {reason}")
 
 
 async def _acquire_scanner_lease(db, owner, retry_seconds=10, sleep_fn=None):
@@ -262,15 +262,15 @@ async def _acquire_scanner_lease(db, owner, retry_seconds=10, sleep_fn=None):
     update_runtime(state="waiting_for_auth", lease_active=True, feed_connected=False,
                    last_heartbeat_at=datetime.now(IST).isoformat(),
                    last_error_type=None, retry_in_seconds=None)
-    log.info("Scanner lease acquired; waiting for a valid daily Dhan token")
+    log.info("Scanner lease acquired; waiting for a valid daily Kotak token")
     return True
 
 
 async def run():
     load_dotenv()
     cfg = Settings.from_env()
-    if not cfg.client_id or not cfg.dhan_pin or not cfg.dhan_totp_secret:
-        raise RuntimeError("DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET are required")
+    if not all((cfg.client_id, cfg.kotak_mobile_number, cfg.kotak_ucc, cfg.dhan_pin, cfg.dhan_totp_secret)):
+        raise RuntimeError("KOTAK_CONSUMER_KEY, KOTAK_MOBILE_NUMBER, KOTAK_UCC, KOTAK_MPIN and KOTAK_TOTP_SECRET are required")
     if not cfg.database_url:
         raise RuntimeError("DATABASE_URL required")
 
@@ -297,24 +297,26 @@ async def _scan(cfg, db):
         _outbox_loop(db, cfg, Telegram(cfg.telegram_token, cfg.telegram_chat_id)))
     startup_drain_task = None
     try:
-        from bot.dhan_auth import DhanTokenManager
-        token_manager = DhanTokenManager(cfg.client_id, cfg.dhan_pin, cfg.dhan_totp_secret, db)
+        from bot.kotak_auth import KotakTokenManager
+        token_manager = KotakTokenManager(cfg.client_id, cfg.kotak_mobile_number, cfg.kotak_ucc,
+                                          cfg.dhan_pin, cfg.dhan_totp_secret, db)
         token = await asyncio.to_thread(token_manager.ensure_token)
 
         while not in_session():
             update_runtime(state="waiting_for_session", lease_active=True,
                            last_heartbeat_at=datetime.now(IST).isoformat(), feed_connected=False)
-            refreshed = await asyncio.to_thread(db.get_dhan_access_token)
+            refreshed = await asyncio.to_thread(db.get_kotak_access_token)
             if not refreshed:
                 refreshed = await asyncio.to_thread(token_manager.ensure_token)
             if refreshed != token:
                 token = refreshed
             await asyncio.sleep(60)
 
-        from bot.dhan_universe import build_universe, load_masters
+        from bot.kotak_universe import build_universe, load_masters
         update_runtime(state="building_universe", universe=None)
-        masters = await asyncio.to_thread(load_masters, db)
-        symbols, universe_meta = await asyncio.to_thread(build_universe, cfg.client_id, token, db, masters)
+        kotak_client = token_manager.get_client()
+        masters = await asyncio.to_thread(load_masters, db, cfg.client_id, kotak_client)
+        symbols, universe_meta = await asyncio.to_thread(build_universe, cfg.client_id, token, db, masters, kotak_client)
         if len(symbols) != cfg.subscription_limit:
             raise RuntimeError(
                 f"Expected exactly {cfg.subscription_limit} subscribed symbols, got {len(symbols)}"
@@ -322,21 +324,21 @@ async def _scan(cfg, db):
         update_runtime(universe={k: universe_meta[k] for k in
                                  ("selection_date", "fixed_count", "dynamic_count", "total_count", "source")})
         instrument_map = universe_meta["instrument_map"]
-        log.info("Dhan universe ready: fixed=%s dynamic=%s total=%s; option_contracts=%d",
+        log.info("Kotak universe ready: fixed=%s dynamic=%s total=%s; option_contracts=%d",
                  universe_meta["fixed_count"], universe_meta["dynamic_count"],
                  len(symbols), len(universe_meta["lot_size_by_id"]))
 
         import pandas as pd
-        from bot.dhan_history import DhanHistory
+        from bot.kotak_history import KotakHistory
         from bot.engines import PDHPDLReversal, SwingSweepCHOCH
         from bot.evidence import indicator_evidence
         from bot.indicators import add_indicators
-        from bot.dhan_option_selector import DhanOptionSelector
+        from bot.kotak_option_selector import KotakOptionSelector
 
         # Start live market data before the slow historical backfill.
         queue = asyncio.Queue(maxsize=50000)
         feed_instruments = [instrument_map[symbol] for symbol in symbols]
-        feed = DhanFeed(cfg.client_id, token, feed_instruments, queue)
+        feed = KotakFeed(kotak_client, feed_instruments, queue)
         feed.start(asyncio.get_running_loop())
         connected = await asyncio.wait_for(asyncio.to_thread(feed.connected.wait, 30), timeout=35)
         startup_error = feed.metrics().get("subscription_error")
@@ -345,7 +347,7 @@ async def _scan(cfg, db):
             kind = classify(message=startup_error or "")
             if kind:
                 raise gate.hit("websocket", kind)
-            raise RuntimeError("Dhan WebSocket did not connect and request the 100-symbol subscription within 30 seconds"
+            raise RuntimeError("Kotak WebSocket did not connect and request the 100-symbol subscription within 30 seconds"
                                + (f": {startup_error}" if startup_error else ""))
 
         startup_latest = {}
@@ -367,7 +369,7 @@ async def _scan(cfg, db):
                        symbols=len(symbols), last_heartbeat_at=datetime.now(IST).isoformat(),
                        last_error_type=None, retry_in_seconds=None)
 
-        history = DhanHistory(cfg.client_id, token, min_interval=0.22)
+        history = KotakHistory(kotak_client, min_interval=0.25)
         candles = CandleBuilder(max_history=500)
         levels_by_symbol = {}
         failed_history = []
@@ -400,7 +402,7 @@ async def _scan(cfg, db):
                     raise
                 if is_auth_error(message=str(exc)):
                     raise RuntimeError(
-                        f"Dhan history/authentication is blocked; stopping requests safely: {exc}"
+                        f"Kotak history/authentication is blocked; stopping requests safely: {exc}"
                     ) from exc
                 failed_history.append(symbol)
                 log.warning("Historical backfill unavailable for %s: %s", symbol, exc)
@@ -451,35 +453,35 @@ async def _scan(cfg, db):
             except (TypeError, ValueError, OverflowError):
                 continue
 
-        # Do not start strategy evaluation until a real Dhan instrument packet proves the feed is delivering.
+        # Do not start strategy evaluation until a real Kotak instrument packet proves the feed is delivering.
         ack_deadline = time.monotonic() + 15
         while feed.metrics()["first_tick_count"] == 0 and time.monotonic() < ack_deadline:
             if not feed.connected.is_set():
-                raise RuntimeError("Dhan WebSocket disconnected before subscription acknowledgement")
+                raise RuntimeError("Kotak WebSocket disconnected before subscription acknowledgement")
             await asyncio.sleep(0.25)
         initial_metrics = feed.metrics()
         if initial_metrics.get("subscription_error"):
             feed.stop()
-            raise RuntimeError("Dhan subscription error: " + initial_metrics["subscription_error"])
+            raise RuntimeError("Kotak subscription error: " + initial_metrics["subscription_error"])
         if initial_metrics.get("subscription_status") != "first_tick_received":
             feed.stop()
-            raise RuntimeError("Dhan WebSocket sent no real instrument packet after subscription")
+            raise RuntimeError("Kotak WebSocket sent no real instrument packet after subscription")
         if initial_metrics.get("unexpected_symbols"):
             feed.stop()
-            raise RuntimeError("Dhan delivered ticks for symbols outside the configured 100-symbol universe")
+            raise RuntimeError("Kotak delivered ticks for symbols outside the configured 100-symbol universe")
         if initial_metrics["tick_count"] == 0:
             feed.stop()
-            raise RuntimeError("Dhan WebSocket connected but no instrument ticks arrived during historical backfill")
+            raise RuntimeError("Kotak WebSocket connected but no instrument ticks arrived during historical backfill")
         _assert_no_dropped_feed_messages(initial_metrics)
-        log.info("Dhan live feed confirmed before strategy start; ticks=%d symbol_coverage=%d/%d first_tick_status=%s fresh_startup_prices=%d",
+        log.info("Kotak live feed confirmed before strategy start; ticks=%d symbol_coverage=%d/%d first_tick_status=%s fresh_startup_prices=%d",
                  initial_metrics["tick_count"], initial_metrics["symbols_seen"],
                  initial_metrics["expected_symbols"], initial_metrics["subscription_status"],
                  len(latest_prices))
 
-        option_selector = DhanOptionSelector(
+        option_selector = KotakOptionSelector(
             cfg.client_id, token, universe_meta["underlying_map"],
             universe_meta["lot_size_by_id"], universe_meta["option_symbol_by_id"],
-            universe_meta["expiry_by_underlying"]
+            universe_meta["expiry_by_underlying"], client=kotak_client
         )
         update_runtime(
             state="scanning", lease_active=True, feed_connected=True,
@@ -516,7 +518,7 @@ async def _scan(cfg, db):
             metrics = feed.metrics()
             _assert_no_dropped_feed_messages(metrics)
             if metrics.get("unexpected_symbols"):
-                raise RuntimeError("Dhan delivered unexpected symbols outside the configured universe")
+                raise RuntimeError("Kotak delivered unexpected symbols outside the configured universe")
             if now_mono - last_publish >= 5:
                 last_publish = now_mono
                 _publish_feed(feed)
@@ -545,16 +547,16 @@ async def _scan(cfg, db):
                 _assert_no_dropped_feed_messages(feed.metrics())
                 update_runtime(state="scanning", last_error_type=None)
                 _publish_feed(feed)
-                log.info("Dhan WebSocket reconnected; discarded partial live candles")
+                log.info("Kotak WebSocket reconnected; discarded partial live candles")
                 continue
 
             if now_mono - last_token_check >= 20:
                 last_token_check = now_mono
-                refreshed = await asyncio.to_thread(db.get_dhan_access_token)
+                refreshed = await asyncio.to_thread(db.get_kotak_access_token)
                 if not refreshed:
                     refreshed = await asyncio.to_thread(token_manager.ensure_token)
                 if refreshed != token:
-                    log.info("New Dhan token detected; cleanly reconnecting scanner without restarting Gunicorn")
+                    log.info("New Kotak token detected; cleanly reconnecting scanner without restarting Gunicorn")
                     return "token_changed"
 
             try:
@@ -567,7 +569,7 @@ async def _scan(cfg, db):
                     age = (time.monotonic() - last_tick) if last_tick is not None else float("inf")
                     last_feed_health_log = time.monotonic()
                     log.info(
-                        "Dhan feed health ticks=%d last_tick_age=%.1fs queue=%d dropped=%d",
+                        "Kotak feed health ticks=%d last_tick_age=%.1fs queue=%d dropped=%d",
                         metrics["tick_count"], age, metrics["queue_size"], metrics["dropped_ticks"],
                     )
                 continue
@@ -692,7 +694,7 @@ async def _scan(cfg, db):
                             diagnostics.inc(f"{engine_key}_reject_stale_underlying_spot")
                             diagnostics.reject(signal, "no underlying tick in the last 30s")
                             continue
-                        # DhanOptionSelector applies the documented 3-second
+                        # KotakOptionSelector applies the documented 3-second
                         # unique-request throttle internally; cached chains are
                         # reused immediately without delaying strategy evaluation.
                         try:

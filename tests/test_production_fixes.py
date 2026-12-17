@@ -255,14 +255,14 @@ def test_dhan_universe_rejects_instrument_id_mismatch():
     assert any("security ID mismatch" in error for error in validate_universe(rows, masters))
 
 
-def test_scanner_source_uses_dhan_adapters_and_no_order_api():
+def test_scanner_source_uses_kotak_adapters_and_no_order_api():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     source = (root / "main.py").read_text()
-    assert "DhanTokenManager" in source
-    assert "DhanFeed" in source
-    assert "DhanHistory" in source
-    assert "DhanOptionSelector" in source
+    assert "KotakTokenManager" in source
+    assert "KotakFeed" in source
+    assert "KotakHistory" in source
+    assert "KotakOptionSelector" in source
     assert "place_order" not in source
     assert "modify_order" not in source
     assert "cancel_order" not in source
