@@ -1,7 +1,7 @@
 name: Python tests # DhanHQ rebuild validation
 on:
   push:
-    branches: [main, dhan-x10-rebuild, fix/full-pipeline-hardening, fix/legacy-lease-key-migration, fix/legacy-lease-owner-token, fix/fyers-history-datetime-index, fix/fyers-api-rate-pacing, fix/fyers-history-rate-retry, fix/live-feed-freshness-watchdog, fix/scanner-runtime-readiness, fix/signal-rejection-diagnostics, fix/p0-p2-production-hardening, fix/live-feed-during-history-backfill]
+    branches: [main, kotak-neo-migration, dhan-x10-rebuild, fix/full-pipeline-hardening, fix/legacy-lease-key-migration, fix/legacy-lease-owner-token, fix/fyers-history-datetime-index, fix/fyers-api-rate-pacing, fix/fyers-history-rate-retry, fix/live-feed-freshness-watchdog, fix/scanner-runtime-readiness, fix/signal-rejection-diagnostics, fix/p0-p2-production-hardening, fix/live-feed-during-history-backfill]
   pull_request:
     branches: [main]
 jobs:
