@@ -481,7 +481,7 @@ async def _scan(cfg, db):
         option_selector = KotakOptionSelector(
             cfg.client_id, token, universe_meta["underlying_map"],
             universe_meta["lot_size_by_id"], universe_meta["option_symbol_by_id"],
-            universe_meta["expiry_by_underlying"]
+            universe_meta["expiry_by_underlying"], client=kotak_client
         )
         update_runtime(
             state="scanning", lease_active=True, feed_connected=True,
