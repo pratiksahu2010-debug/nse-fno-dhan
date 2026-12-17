@@ -131,7 +131,7 @@ def _store():
 @app.get("/")
 def index():
     return jsonify({
-        "service": "NSE F&O DhanHQ liquidity signal bot",
+        "service": "NSE F&O Kotak Neo liquidity signal bot",
         "mode": "signal-only",
         "scanner_mode": "embedded_web_process",
         "login": "/login",
@@ -234,7 +234,6 @@ def _health_diagnostics():
     db_lease_active = False
     token_valid = False
     token_expires_at = None
-    data_plan_valid_until = None
     db_error = None
     outbox = None
     try:
@@ -246,11 +245,10 @@ def _health_diagnostics():
             db_lease_active = store.scanner_lease_active()
             if hasattr(store, "outbox_summary"):
                 outbox = store.outbox_summary()
-            token_row = store.dhan_token_health()
+            token_row = store.kotak_token_status()
             if token_row:
                 token_expires_at = token_row[0].isoformat()
-                data_plan_valid_until = token_row[3].isoformat() if token_row[3] else None
-                token_valid = bool(token_row[2] and token_row[4])
+                token_valid = token_row[0] > datetime.now(token_row[0].tzinfo)
         finally:
             store.close()
     except Exception as exc:
@@ -259,7 +257,7 @@ def _health_diagnostics():
 
     heartbeat_age = scanner.get("last_heartbeat_age_seconds")
     heartbeat_fresh = heartbeat_age is not None and heartbeat_age <= HEARTBEAT_MAX_AGE_SECONDS
-    app_configured = bool(cfg.client_id and cfg.dhan_pin and cfg.dhan_totp_secret)
+    app_configured = bool(cfg.client_id and cfg.kotak_mobile_number and cfg.kotak_ucc and cfg.dhan_pin and cfg.dhan_totp_secret)
     thread_alive = scanner["scanner_thread_alive"]
     runtime_lease = bool(scanner["lease_active"])
     lease_ok = db_lease_active and runtime_lease
@@ -273,12 +271,11 @@ def _health_diagnostics():
 
     checks = {
         "database": {"ok": db_ok, "error_type": db_error},
-        "dhan_app_configuration": {"ok": app_configured},
-        "dhan_daily_token": {
+        "kotak_app_configuration": {"ok": app_configured},
+        "kotak_session": {
             "ok": token_valid,
             "status": "valid" if token_valid else "token_generation_pending",
             "expires_at": token_expires_at,
-            "data_plan_valid_until": data_plan_valid_until,
         },
         "scanner_thread": {"ok": thread_alive},
         "scanner_lease": {"ok": lease_ok, "database_active": db_lease_active,
@@ -313,10 +310,10 @@ def _health_diagnostics():
         health_status = "configuration_error"
         healthy = False
     elif not market["is_open"] and state == "waiting_for_session":
-        health_status = "healthy_outside_market_hours" if token_valid else "dhan_auth_generation_pending"
+        health_status = "healthy_outside_market_hours" if token_valid else "kotak_auth_generation_pending"
         healthy = base_healthy
     elif not market["is_open"] and state == "waiting_for_auth" and not token_valid:
-        health_status = "dhan_auth_generation_pending"
+        health_status = "kotak_auth_generation_pending"
         healthy = base_healthy
     elif market["is_open"] and scanner["scanner_ready"]:
         health_status = "healthy_market_open"
@@ -337,7 +334,7 @@ def _health_diagnostics():
         "checks": checks,
         "components": components,
         "database_configured": bool(cfg.database_url),
-        "dhan_app_configured": app_configured,
+        "kotak_app_configured": app_configured,
         "database_lease_active": db_lease_active,
         "scanner_mode": "embedded_web_process",
         **scanner,
@@ -381,7 +378,7 @@ def _components(scanner, market, token_valid, token_expires_at, thread_alive,
                           "heartbeat_age_seconds": scanner.get("last_heartbeat_age_seconds"),
                           "heartbeat_max_age_seconds": HEARTBEAT_MAX_AGE_SECONDS},
         "universe": {"state": "ready" if universe.get("total_count") == 100 else "not_ready", **universe},
-        "dhan_token": {"state": "unexpired" if token_valid else "token_required_or_expired",
+        "kotak_token": {"state": "unexpired" if token_valid else "token_required_or_expired",
                         "expires_at": token_expires_at},
         "websocket": {"state": live("connected" if scanner.get("feed_connected") else "disconnected"),
                       **(scanner.get("feed") or {})},
@@ -459,18 +456,19 @@ def ready():
 @app.get("/login")
 def login():
     cfg = Settings.from_env()
-    configured = bool(cfg.client_id and cfg.dhan_pin and cfg.dhan_totp_secret)
+    configured = bool(cfg.client_id and cfg.kotak_mobile_number and cfg.kotak_ucc
+                      and cfg.dhan_pin and cfg.dhan_totp_secret)
     return jsonify({
-        "broker": "DhanHQ",
-        "authentication": "automatic_pin_totp",
+        "broker": "Kotak Neo",
+        "authentication": "automatic_totp_mpin",
         "configured": configured,
         "message": (
-            "Dhan token generation is automatic. Enable TOTP on your Dhan account and configure "
-            "DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET in Render."
+            "Kotak Neo session generation is automatic using the registered TOTP seed and MPIN. "
+            "Configure KOTAK_CONSUMER_KEY, KOTAK_MOBILE_NUMBER, KOTAK_UCC, KOTAK_MPIN and "
+            "KOTAK_TOTP_SECRET in Render."
             if configured else
-            "Configure DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET in Render. Do not send these secrets in chat."
+            "Configure the five KOTAK_* credentials in Render. Do not send secrets in chat."
         ),
-        "token_validity": "24 hours",
         "orders_enabled": False,
     }), (200 if configured else 503)
 
@@ -478,24 +476,25 @@ def login():
 @app.get("/auth/status")
 def auth_status():
     cfg = Settings.from_env()
+    configured = bool(cfg.client_id and cfg.kotak_mobile_number and cfg.kotak_ucc
+                      and cfg.dhan_pin and cfg.dhan_totp_secret)
     try:
         store = _store()
         try:
-            row = store.dhan_token_health()
+            row = store.kotak_token_status()
         finally:
             store.close()
         if not row:
             return jsonify({
-                "authenticated": False, "broker": "DhanHQ",
-                "totp_auth_configured": bool(cfg.client_id and cfg.dhan_pin and cfg.dhan_totp_secret),
-                "message": "No Dhan token stored yet; scanner will generate one automatically.",
+                "authenticated": False, "broker": "Kotak Neo",
+                "totp_auth_configured": configured,
+                "message": "No Kotak Neo session is stored yet; scanner will authenticate automatically.",
             })
         return jsonify({
-            "authenticated": bool(row[2] and row[4]), "broker": "DhanHQ",
+            "authenticated": True, "broker": "Kotak Neo",
             "expires_at": row[0].isoformat(), "updated_at": row[1].isoformat(),
-            "data_plan_valid_until": row[3].isoformat() if row[3] else None,
-            "totp_auth_configured": bool(cfg.client_id and cfg.dhan_pin and cfg.dhan_totp_secret),
+            "totp_auth_configured": configured,
         })
     except Exception:
-        app.logger.exception("Dhan auth status check failed")
+        app.logger.exception("Kotak Neo auth status check failed")
         return jsonify({"authenticated": False, "error": "Database unavailable"}), 503
