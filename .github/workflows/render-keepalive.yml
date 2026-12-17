@@ -1,0 +1,47 @@
+name: Render market-hours keepalive
+
+on:
+  schedule:
+    # UTC schedule; the job below enforces 09:10–15:35 Asia/Kolkata.
+    - cron: "*/5 3-10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-market-hours-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check NSE weekday and market-hours window
+        id: market
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from datetime import datetime, time
+          from zoneinfo import ZoneInfo
+
+          now = datetime.now(ZoneInfo("Asia/Kolkata"))
+          allowed = now.weekday() < 5 and time(9, 10) <= now.time() <= time(15, 35)
+          print(f"allowed={'true' if allowed else 'false'}")
+          print(f"local_time={now.isoformat()}")
+          PY
+
+      - name: Wake scanner and keep Render Free service active
+        if: steps.market.outputs.allowed == 'true'
+        env:
+          RENDER_URL: https://nse-fno-fyers-liquidity-bot.onrender.com
+        run: |
+          curl --fail --silent --show-error \
+            --max-time 25 --retry 2 --retry-delay 3 --retry-all-errors \
+            "$RENDER_URL/ping" --output /dev/null
+          echo "Render /ping returned successfully at $(date -u --iso-8601=seconds)"
+
+      - name: Skip outside market hours
+        if: steps.market.outputs.allowed != 'true'
+        run: echo "Skipped outside the NSE weekday market-hours window."

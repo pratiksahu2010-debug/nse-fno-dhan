@@ -1,0 +1,43 @@
+services:
+  # Existing Render web service runs the Dhan auth manager and scanner in one process.
+  - type: web
+    name: nse-fno-fyers-liquidity-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # One worker is important: the scanner runs in a daemon thread in this process.
+    startCommand: gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT --access-logformat '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s' app:app
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: DHAN_CLIENT_ID
+        sync: false
+      - key: DHAN_PIN
+        sync: false
+      - key: DHAN_TOTP_SECRET
+        sync: false
+      - key: DHAN_SUBSCRIPTION_LIMIT
+        value: "100"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: MIN_ENGINE_SCORE
+        value: "75"
+      - key: MIN_ADX_FULL_SCORE
+        value: "20"
+      - key: MIN_ADX_PARTIAL_SCORE
+        value: "15"
+      - key: MIN_RR
+        value: "2.0"
+      - key: MAX_ENTRY_EXTENSION_ATR
+        value: "0.50"
+      - key: DRY_RUN
+        value: "true"
+      - key: ENABLE_TELEGRAM_ALERTS
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: NSE_HOLIDAYS
+        value: ""

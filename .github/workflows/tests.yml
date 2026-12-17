@@ -1,0 +1,33 @@
+name: Python tests # DhanHQ rebuild validation
+on:
+  push:
+    branches: [main, dhan-x10-rebuild, fix/full-pipeline-hardening, fix/legacy-lease-key-migration, fix/legacy-lease-owner-token, fix/fyers-history-datetime-index, fix/fyers-api-rate-pacing, fix/fyers-history-rate-retry, fix/live-feed-freshness-watchdog, fix/scanner-runtime-readiness, fix/signal-rejection-diagnostics, fix/p0-p2-production-hardening, fix/live-feed-during-history-backfill]
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bot_test
+          POSTGRES_PASSWORD: bot_test
+          POSTGRES_DB: bot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bot_test -d bot_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://bot_test:bot_test@localhost:5432/bot_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pytest -q
