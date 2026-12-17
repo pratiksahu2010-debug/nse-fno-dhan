@@ -29,5 +29,7 @@ jobs:
           code="$(curl --silent --show-error --max-time 20 \
             --output /dev/null --write-out '%{http_code}' \
             "${BOT_URL}/ping")"
-          echo "Render /ping HTTP status: ${code}"
-          test "${code}" = "204"
+          if [ "${code}" != "204" ]; then
+            echo "Render /ping returned HTTP ${code}; expected 204" >&2
+            exit 1
+          fi
