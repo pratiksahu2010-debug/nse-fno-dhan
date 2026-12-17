@@ -82,3 +82,20 @@ def test_kotak_scanner_modules_and_entrypoints_compile():
     paths = [root / "app.py", root / "main.py", *sorted((root / "bot").glob("kotak_*.py"))]
     for path in paths:
         compile(path.read_text(), str(path), "exec")
+
+
+def test_kotak_feed_maps_index_name_aliases():
+    import asyncio
+    feed = KotakFeed(
+        client=None,
+        instruments=[
+            {"security_id": "26000", "symbol": "NSE:NIFTY50-INDEX",
+             "exchange_segment": "nse_cm", "instrument_type": "INDEX", "underlying": "NIFTY"},
+            {"security_id": "26009", "symbol": "NSE:NIFTYBANK-INDEX",
+             "exchange_segment": "nse_cm", "instrument_type": "INDEX", "underlying": "BANKNIFTY"},
+        ],
+        queue=asyncio.Queue(maxsize=10),
+    )
+    assert feed._symbol_by_token["26000"] == "NSE:NIFTY50-INDEX"
+    assert feed._symbol_by_token["Nifty 50"] == "NSE:NIFTY50-INDEX"
+    assert feed._symbol_by_token["Nifty Bank"] == "NSE:NIFTYBANK-INDEX"
