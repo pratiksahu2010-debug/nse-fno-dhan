@@ -161,6 +161,14 @@ def _scanner_health():
     heartbeat_age = age_seconds(state.get("last_heartbeat_at"))
     tick_age = age_seconds(state.get("last_tick_at"))
     subscription_confirmed = state.get("subscription_status", state.get("subscription_ack_status")) in {"ok", "first_tick_received"}
+    expected_symbols = max(0, int(state.get("symbols") or 0))
+    symbols_seen = max(0, int(state.get("symbols_seen") or 0))
+    symbol_coverage_status = (
+        "unknown" if expected_symbols == 0 else
+        "none" if symbols_seen == 0 else
+        "complete" if symbols_seen >= expected_symbols else
+        "partial"
+    )
     ready = bool(
         thread_alive and state.get("state") == "scanning"
         and heartbeat_age is not None and heartbeat_age <= HEARTBEAT_MAX_AGE_SECONDS
@@ -176,8 +184,10 @@ def _scanner_health():
         "last_heartbeat_age_seconds": round(heartbeat_age, 1) if heartbeat_age is not None else None,
         "last_tick_age_seconds": round(tick_age, 1) if tick_age is not None else None,
         "tick_count": state.get("tick_count", 0),
-        "symbols": state.get("symbols", 0),
-        "symbols_seen": state.get("symbols_seen", 0),
+        "symbols": expected_symbols,
+        "symbols_seen": symbols_seen,
+        "symbol_coverage_status": symbol_coverage_status,
+        "symbol_coverage_percent": round(100 * symbols_seen / expected_symbols, 1) if expected_symbols else None,
         "symbols_missing_count": len(state.get("symbols_missing", []) or []),
         "symbols_missing": state.get("symbols_missing", []),
         "symbol_tick_counts": state.get("symbol_tick_counts", {}),
@@ -287,6 +297,10 @@ def _health_diagnostics():
             "ok": bool(scanner["feed_connected"]) if market["is_open"] else None,
             "status": ("connected" if scanner["feed_connected"] else "not_connected")
                       if market["is_open"] else "not_required_outside_market_hours",
+            "symbol_coverage": scanner.get("symbol_coverage_status"),
+            "symbols_seen": scanner.get("symbols_seen", 0),
+            "symbols_expected": scanner.get("symbols", 0),
+            "coverage_percent": scanner.get("symbol_coverage_percent"),
         },
         "first_tick_proof": {
             "required_now": market["is_open"],
@@ -388,10 +402,18 @@ def _components(scanner, market, token_valid, token_expires_at, thread_alive,
         "tick_reception": {"state": live("fresh" if tick_age is not None and tick_age <= TICK_MAX_AGE_SECONDS
                                          and scanner.get("feed_healthy") else "not_fresh"),
                            "last_tick_age_seconds": tick_age},
-        "symbol_freshness": {"state": live("all_fresh" if fresh == 100 else "partial"),
-                             "fresh": fresh, "stale": len(ages) - fresh,
-                             "never_seen": scanner.get("symbols_missing_count", 0),
-                             "max_age_seconds": TICK_MAX_AGE_SECONDS},
+        "symbol_freshness": {
+            "state": live(
+                "all_fresh" if fresh >= int(scanner.get("symbols") or 100) else
+                "partial" if fresh > 0 else "no_fresh_symbols"
+            ),
+            "fresh": fresh, "stale": max(0, len(ages) - fresh),
+            "never_seen": scanner.get("symbols_missing_count", 0),
+            "expected": scanner.get("symbols", 0),
+            "coverage_status": scanner.get("symbol_coverage_status"),
+            "coverage_percent": scanner.get("symbol_coverage_percent"),
+            "max_age_seconds": TICK_MAX_AGE_SECONDS,
+        },
         "completed_candles": {"state": "processing" if (scanner.get("candles") or {}).get("completed") else "none_yet",
                               **(scanner.get("candles") or {})},
         "strategy_evaluation": {"state": "evaluating" if totals.get("engine_a_evaluations") else "none_yet",
