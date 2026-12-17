@@ -74,3 +74,11 @@ def test_kotak_option_candidate_keeps_existing_spread_volume_and_oi_gates():
         **{**candidate.__dict__, "bid": 100, "ask": 105}
     )
     assert validate_candidate(rejected)[0] is False
+
+
+def test_kotak_scanner_modules_and_entrypoints_compile():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    paths = [root / "app.py", root / "main.py", *sorted((root / "bot").glob("kotak_*.py"))]
+    for path in paths:
+        compile(path.read_text(), str(path), "exec")
