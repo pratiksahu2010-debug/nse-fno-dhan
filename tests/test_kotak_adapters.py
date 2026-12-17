@@ -215,3 +215,45 @@ def test_kotak_feed_rejects_unknown_index_instead_of_silently_subscribing_wrong_
             await feed._consume()
 
     asyncio.run(exercise())
+
+
+def test_kotak_feed_restart_resets_ack_and_restarts_subscription_runner(monkeypatch):
+    import asyncio
+
+    feed = KotakFeed(
+        client=None,
+        instruments=[{
+            "security_id": "26000", "symbol": "NSE:NIFTY50-INDEX",
+            "exchange_segment": "nse_cm", "instrument_type": "INDEX",
+            "underlying": "NIFTY",
+        }],
+        queue=asyncio.Queue(maxsize=10),
+    )
+    feed.reconnect_count = 2
+    feed.subscription_ack_count = 1
+    feed.subscription_ack_status = "first_tick_received"
+    feed.subscription_error = "previous disconnect"
+    feed.last_tick_epoch = 1_800_000_000
+    feed.last_tick_monotonic = 123.0
+    feed._symbol_tick_counts["NSE:NIFTY50-INDEX"] = 3
+    feed._symbol_last_tick_epoch["NSE:NIFTY50-INDEX"] = 1_800_000_000
+    feed._unexpected_symbols.add("unexpected")
+    started = []
+
+    monkeypatch.setattr(feed, "stop", lambda: None)
+    monkeypatch.setattr(feed, "start", lambda loop: started.append(loop))
+
+    loop = object()
+    feed.restart(loop)
+
+    assert feed.reconnect_count == 3
+    assert feed.subscription_ack_count == 0
+    assert feed.subscription_ack_status is None
+    assert feed.subscription_error is None
+    assert feed.last_tick_epoch is None
+    assert feed.last_tick_monotonic is None
+    assert feed._symbol_tick_counts == {}
+    assert feed._symbol_last_tick_epoch == {}
+    assert feed._unexpected_symbols == set()
+    assert not feed.subscription_requested.is_set()
+    assert started == [loop]
