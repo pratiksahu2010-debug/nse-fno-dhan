@@ -25,4 +25,5 @@ def test_reject_invalid_database_url_without_echoing_secret(raw):
     with pytest.raises(ValueError) as exc:
         normalize_database_url(raw)
     assert "DATABASE_URL" in str(exc.value)
-    assert raw not in str(exc.value)
+    if raw:
+        assert raw not in str(exc.value)
