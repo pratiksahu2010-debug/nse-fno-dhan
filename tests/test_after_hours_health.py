@@ -109,3 +109,40 @@ def test_health_flags_missing_database_lease_as_degraded(monkeypatch):
     assert result["status"] == "degraded"
     assert result["healthy"] is False
     assert result["checks"]["database"]["ok"] is False
+
+
+def test_scanner_health_reports_partial_symbol_coverage_without_calling_it_complete(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    class AliveThread:
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(web_app, "_scanner_thread", AliveThread())
+    monkeypatch.setattr(web_app, "runtime_snapshot", lambda: {
+        "state": "scanning",
+        "last_heartbeat_at": now,
+        "last_tick_at": now,
+        "tick_count": 12,
+        "symbols": 100,
+        "symbols_seen": 1,
+        "symbols_missing": [f"SYMBOL-{n}" for n in range(99)],
+        "feed_connected": True,
+        "feed_healthy": True,
+        "subscription_status": "first_tick_received",
+    })
+
+    health = web_app._scanner_health()
+    assert health["scanner_ready"] is True
+    assert health["symbol_coverage_status"] == "partial"
+    assert health["symbol_coverage_percent"] == 1.0
+    assert health["symbols_seen"] == 1
+    assert health["symbols"] == 100
+
+
+def test_ping_returns_empty_204_without_response_body(monkeypatch):
+    monkeypatch.setattr(web_app, "_ensure_scanner_started", lambda: None)
+    response = web_app.app.test_client().get("/ping")
+    assert response.status_code == 204
+    assert response.data == b""
