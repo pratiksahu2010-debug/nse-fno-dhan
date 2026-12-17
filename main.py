@@ -300,7 +300,6 @@ async def _scan(cfg, db):
         from bot.kotak_auth import KotakTokenManager
         token_manager = KotakTokenManager(cfg.client_id, cfg.kotak_mobile_number, cfg.kotak_ucc,
                                           cfg.dhan_pin, cfg.dhan_totp_secret, db)
-        token_manager.ensure_session()
         token = await asyncio.to_thread(token_manager.ensure_token)
 
         while not in_session():
