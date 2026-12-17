@@ -1,7 +1,7 @@
 services:
   # Existing Render web service runs the Kotak Neo auth manager and scanner in one process.
   - type: web
-    name: nse-fno-fyers-liquidity-bot
+    name: nse-fno-dhan
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
