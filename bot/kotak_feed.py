@@ -62,6 +62,8 @@ class KotakFeed:
             self.queue.put_nowait(tick)
         except asyncio.QueueFull:
             self._record_drop()
+        finally:
+            self._pending.release()
 
     async def _consume(self):
         from neo_api_client.websocket.feed import WsToken, SFeedScrip, SFeedScripLite, SFeedIndex
@@ -118,9 +120,8 @@ class KotakFeed:
                 try:
                     self._loop.call_soon_threadsafe(self._put, tick)
                 except RuntimeError:
-                    self._record_drop()
-                finally:
                     self._pending.release()
+                    self._record_drop()
         self.connected.clear()
 
     def _runner(self):
