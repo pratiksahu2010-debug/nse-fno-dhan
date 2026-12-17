@@ -13,11 +13,13 @@ def _env_bool(name, default=False):
 
 @dataclass(frozen=True)
 class Settings:
-    # client_id / secret_key are retained as compatibility aliases for app code.
+    # Compatibility aliases retained for the existing scanner's public config shape.
     client_id: str
     secret_key: str
     dhan_pin: str
     dhan_totp_secret: str
+    kotak_mobile_number: str
+    kotak_ucc: str
     symbols: tuple[str, ...]
     subscription_limit: int
     database_url: str
@@ -33,14 +35,14 @@ class Settings:
 
     @classmethod
     def from_env(cls):
-        symbols = tuple(x.strip() for x in os.getenv("DHAN_SYMBOLS", "").split(",") if x.strip())
-        limit = int(os.getenv("DHAN_SUBSCRIPTION_LIMIT", "100"))
+        symbols = tuple(x.strip() for x in os.getenv("KOTAK_SYMBOLS", os.getenv("DHAN_SYMBOLS", "")).split(",") if x.strip())
+        limit = int(os.getenv("KOTAK_SUBSCRIPTION_LIMIT", os.getenv("DHAN_SUBSCRIPTION_LIMIT", "100")))
         if limit < 1:
-            raise ValueError("DHAN_SUBSCRIPTION_LIMIT must be positive")
+            raise ValueError("KOTAK_SUBSCRIPTION_LIMIT must be positive")
         if symbols and len(symbols) > limit:
-            raise ValueError(f"{len(symbols)} symbols exceed DHAN_SUBSCRIPTION_LIMIT {limit}")
+            raise ValueError(f"{len(symbols)} symbols exceed KOTAK_SUBSCRIPTION_LIMIT {limit}")
         if len(set(symbols)) != len(symbols):
-            raise ValueError("Duplicate DHAN_SYMBOLS")
+            raise ValueError("Duplicate KOTAK_SYMBOLS")
         min_score = int(os.getenv("MIN_ENGINE_SCORE", "75"))
         min_rr = float(os.getenv("MIN_RR", "2"))
         max_extension = float(os.getenv("MAX_ENTRY_EXTENSION_ATR", "0.5"))
@@ -52,13 +54,15 @@ class Settings:
             raise ValueError("MIN_RR and MAX_ENTRY_EXTENSION_ATR must be positive")
         if not 0 <= min_adx_partial <= min_adx_full <= 100:
             raise ValueError("MIN_ADX_PARTIAL_SCORE must be <= MIN_ADX_FULL_SCORE, both 0..100")
-        client_id = os.getenv("DHAN_CLIENT_ID", "").strip()
-        pin = os.getenv("DHAN_PIN", "").strip()
+        consumer_key = os.getenv("KOTAK_CONSUMER_KEY", os.getenv("DHAN_CLIENT_ID", "")).strip()
+        mpin = os.getenv("KOTAK_MPIN", os.getenv("DHAN_PIN", "")).strip()
         return cls(
-            client_id=client_id,
-            secret_key=pin,
-            dhan_pin=pin,
-            dhan_totp_secret=os.getenv("DHAN_TOTP_SECRET", "").strip(),
+            client_id=consumer_key,
+            secret_key=mpin,
+            dhan_pin=mpin,
+            dhan_totp_secret=os.getenv("KOTAK_TOTP_SECRET", os.getenv("DHAN_TOTP_SECRET", "")).strip(),
+            kotak_mobile_number=os.getenv("KOTAK_MOBILE_NUMBER", "").strip(),
+            kotak_ucc=os.getenv("KOTAK_UCC", "").strip(),
             symbols=symbols,
             subscription_limit=limit,
             database_url=os.getenv("DATABASE_URL", "").strip(),
