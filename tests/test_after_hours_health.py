@@ -56,7 +56,7 @@ def test_health_reports_healthy_waiting_for_session(monkeypatch):
         def close(self):
             pass
 
-    cfg = SimpleNamespace(database_url="configured", client_id="app", secret_key="secret", dhan_pin="test-mpin", dhan_totp_secret="test-seed", kotak_mobile_number="+91-test", kotak_ucc="UCC-TEST", kotak_mobile_number="+919999999999", kotak_ucc="UCC123")
+    cfg = SimpleNamespace(database_url="configured", client_id="app", secret_key="secret", dhan_pin="test-mpin", dhan_totp_secret="test-seed", kotak_mobile_number="+919999999999", kotak_ucc="UCC123")
     monkeypatch.setattr(web_app.Settings, "from_env", lambda: cfg)
     monkeypatch.setattr(web_app, "_store", lambda: FakeStore())
     monkeypatch.setattr(web_app, "_market_clock", lambda: {
@@ -81,7 +81,7 @@ def test_health_reports_healthy_waiting_for_session(monkeypatch):
 
 def test_health_flags_missing_database_lease_as_degraded(monkeypatch):
     cfg = SimpleNamespace(database_url="configured", client_id="app", secret_key="secret",
-                          dhan_pin="test-mpin", dhan_totp_secret="test-seedtest-seed", kotak_mobile_number="+91-test", kotak_ucc="UCC-TEST", kotak_mobile_number="+919999999999", kotak_ucc="UCC123")
+                          dhan_pin="test-mpin", dhan_totp_secret="test-seedtest-seed", kotak_mobile_number="+919999999999", kotak_ucc="UCC123")
 
     class BrokenStore:
         def close(self):
