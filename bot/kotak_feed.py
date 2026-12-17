@@ -77,13 +77,37 @@ class KotakFeed:
 
     async def _consume(self):
         from neo_api_client.websocket.feed import WsToken, SFeedScrip, SFeedScripLite, SFeedIndex
-        tokens = [WsToken("nse_cm" if str(x.get("exchange_segment")) == "nse_cm"
-                          else str(x.get("exchange_segment", "nse_cm")),
-                          str(x["security_id"])) for x in self.instruments]
+        stock_tokens = []
+        index_tokens = []
+        index_names = {
+            "NIFTY": "Nifty 50",
+            "BANKNIFTY": "Nifty Bank",
+        }
+        for item in self.instruments:
+            segment = str(item.get("exchange_segment") or "nse_cm")
+            if str(item.get("instrument_type", "")).upper() == "INDEX":
+                underlying = str(item.get("underlying") or "").upper()
+                index_name = index_names.get(underlying)
+                if not index_name:
+                    raise RuntimeError(
+                        f"Unsupported Kotak index subscription for {item.get('symbol')}: "
+                        f"underlying={underlying or 'missing'}"
+                    )
+                index_tokens.append(WsToken(segment, index_name))
+            else:
+                stock_tokens.append(WsToken(segment, str(item["security_id"])))
         async with self.client.create_websocket() as ws:
             self._ws = ws
             self.connected.set()
-            await ws.subscribe_scrips(tokens)
+            if stock_tokens:
+                await ws.subscribe_scrips(stock_tokens)
+            if index_tokens:
+                # Kotak SFeed has a distinct subscribeIndices event and SFeedIndex
+                # message type. Keep this separate from ordinary touch-line scrips.
+                subscribe_index = getattr(ws, "subscribe_index", None)
+                if not callable(subscribe_index):
+                    raise RuntimeError("Installed Kotak SDK lacks SFeed subscribe_index support")
+                await subscribe_index(index_tokens)
             self.subscription_requested.set()
             with self._lock:
                 self.subscription_ack_status = "subscription_sent"
@@ -93,7 +117,11 @@ class KotakFeed:
                 if not isinstance(message, (SFeedScrip, SFeedScripLite, SFeedIndex)):
                     continue
                 token = str(getattr(message, "instrument_token", "") or "")
-                symbol = self._symbol_by_token.get(token)
+                symbol = (
+                    self._symbol_by_token.get(token)
+                    or self._symbol_by_token.get(str(getattr(message, "trading_symbol", "") or ""))
+                    or self._symbol_by_token.get(str(getattr(message, "name", "") or ""))
+                )
                 if not symbol:
                     with self._lock:
                         self._unexpected_symbols.add(token or "unknown")
