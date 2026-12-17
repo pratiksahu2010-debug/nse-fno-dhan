@@ -13,7 +13,7 @@ from bot.config import Settings
 from bot.candles import CandleBuilder
 from bot.database import Store
 from bot.telegram import Telegram
-from bot.dhan_feed import DhanFeed
+from bot.kotak_feed import KotakFeed
 from bot.levels import previous_session_levels, previous_week_levels
 from bot.market import in_session, entry_cutoff_passed
 from bot.risk import build_plan
@@ -269,8 +269,8 @@ async def _acquire_scanner_lease(db, owner, retry_seconds=10, sleep_fn=None):
 async def run():
     load_dotenv()
     cfg = Settings.from_env()
-    if not cfg.client_id or not cfg.dhan_pin or not cfg.dhan_totp_secret:
-        raise RuntimeError("DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET are required")
+    if not all((cfg.client_id, cfg.kotak_mobile_number, cfg.kotak_ucc, cfg.dhan_pin, cfg.dhan_totp_secret)):
+        raise RuntimeError("KOTAK_CONSUMER_KEY, KOTAK_MOBILE_NUMBER, KOTAK_UCC, KOTAK_MPIN and KOTAK_TOTP_SECRET are required")
     if not cfg.database_url:
         raise RuntimeError("DATABASE_URL required")
 
@@ -297,8 +297,10 @@ async def _scan(cfg, db):
         _outbox_loop(db, cfg, Telegram(cfg.telegram_token, cfg.telegram_chat_id)))
     startup_drain_task = None
     try:
-        from bot.dhan_auth import DhanTokenManager
-        token_manager = DhanTokenManager(cfg.client_id, cfg.dhan_pin, cfg.dhan_totp_secret, db)
+        from bot.kotak_auth import KotakTokenManager
+        token_manager = KotakTokenManager(cfg.client_id, cfg.kotak_mobile_number, cfg.kotak_ucc,
+                                          cfg.dhan_pin, cfg.dhan_totp_secret, db)
+        token_manager.ensure_session()
         token = await asyncio.to_thread(token_manager.ensure_token)
 
         while not in_session():
@@ -311,10 +313,11 @@ async def _scan(cfg, db):
                 token = refreshed
             await asyncio.sleep(60)
 
-        from bot.dhan_universe import build_universe, load_masters
+        from bot.kotak_universe import build_universe, load_masters
         update_runtime(state="building_universe", universe=None)
-        masters = await asyncio.to_thread(load_masters, db)
-        symbols, universe_meta = await asyncio.to_thread(build_universe, cfg.client_id, token, db, masters)
+        kotak_client = token_manager.get_client()
+        masters = await asyncio.to_thread(load_masters, db, cfg.client_id, kotak_client)
+        symbols, universe_meta = await asyncio.to_thread(build_universe, cfg.client_id, token, db, masters, kotak_client)
         if len(symbols) != cfg.subscription_limit:
             raise RuntimeError(
                 f"Expected exactly {cfg.subscription_limit} subscribed symbols, got {len(symbols)}"
@@ -327,16 +330,16 @@ async def _scan(cfg, db):
                  len(symbols), len(universe_meta["lot_size_by_id"]))
 
         import pandas as pd
-        from bot.dhan_history import DhanHistory
+        from bot.kotak_history import KotakHistory
         from bot.engines import PDHPDLReversal, SwingSweepCHOCH
         from bot.evidence import indicator_evidence
         from bot.indicators import add_indicators
-        from bot.dhan_option_selector import DhanOptionSelector
+        from bot.kotak_option_selector import KotakOptionSelector
 
         # Start live market data before the slow historical backfill.
         queue = asyncio.Queue(maxsize=50000)
         feed_instruments = [instrument_map[symbol] for symbol in symbols]
-        feed = DhanFeed(cfg.client_id, token, feed_instruments, queue)
+        feed = KotakFeed(kotak_client, feed_instruments, queue)
         feed.start(asyncio.get_running_loop())
         connected = await asyncio.wait_for(asyncio.to_thread(feed.connected.wait, 30), timeout=35)
         startup_error = feed.metrics().get("subscription_error")
@@ -367,7 +370,7 @@ async def _scan(cfg, db):
                        symbols=len(symbols), last_heartbeat_at=datetime.now(IST).isoformat(),
                        last_error_type=None, retry_in_seconds=None)
 
-        history = DhanHistory(cfg.client_id, token, min_interval=0.22)
+        history = KotakHistory(kotak_client, min_interval=0.25)
         candles = CandleBuilder(max_history=500)
         levels_by_symbol = {}
         failed_history = []
@@ -476,7 +479,7 @@ async def _scan(cfg, db):
                  initial_metrics["expected_symbols"], initial_metrics["subscription_status"],
                  len(latest_prices))
 
-        option_selector = DhanOptionSelector(
+        option_selector = KotakOptionSelector(
             cfg.client_id, token, universe_meta["underlying_map"],
             universe_meta["lot_size_by_id"], universe_meta["option_symbol_by_id"],
             universe_meta["expiry_by_underlying"]
