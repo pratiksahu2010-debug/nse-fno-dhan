@@ -35,6 +35,8 @@ class KotakFeed:
         self._lock = threading.Lock()
         self._pending = threading.BoundedSemaphore(max(1, int(max_pending_callbacks)))
         self._loop = None
+        self._feed_loop = None
+        self._feed_task = None
         self._thread = None
         self._stop = threading.Event()
         self._ws = None
@@ -121,8 +123,14 @@ class KotakFeed:
         self.connected.clear()
 
     def _runner(self):
+        loop = asyncio.new_event_loop()
+        self._feed_loop = loop
+        asyncio.set_event_loop(loop)
         try:
-            asyncio.run(self._consume())
+            self._feed_task = loop.create_task(self._consume())
+            loop.run_until_complete(self._feed_task)
+        except asyncio.CancelledError:
+            pass
         except Exception as exc:
             if not self._stop.is_set():
                 self.subscription_error = f"{type(exc).__name__}: {str(exc)[:180]}"
@@ -130,6 +138,14 @@ class KotakFeed:
                 log.error("Kotak SFeed stopped: %s", type(exc).__name__)
         finally:
             self.connected.clear()
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+            self._feed_loop = None
+            self._feed_task = None
 
     def start(self, loop):
         self._loop = loop
@@ -155,10 +171,11 @@ class KotakFeed:
     def stop(self):
         self._stop.set()
         self.connected.clear()
-        # SFeed is owned by its asyncio thread; cancellation is performed by
-        # ending the consumer loop on the next received message / SDK disconnect.
+        loop, task = self._feed_loop, self._feed_task
+        if loop and task and not task.done():
+            loop.call_soon_threadsafe(task.cancel)
         if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=10)
 
     def metrics(self):
         with self._lock:
