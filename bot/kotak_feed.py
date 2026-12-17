@@ -91,7 +91,8 @@ class KotakFeed:
                     continue
                 # Exchange timestamps are preferred; receipt time is not substituted
                 # when the SDK message does not carry a valid exchange timestamp.
-                raw_ts = getattr(message, "last_update_time", None)
+                raw_ts = (getattr(message, "last_update_time", None)
+                          or getattr(message, "last_trade_time", None))
                 if raw_ts is None or int(raw_ts) <= 0:
                     # Do not manufacture exchange freshness from local receipt time.
                     continue
