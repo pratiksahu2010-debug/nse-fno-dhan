@@ -11,10 +11,9 @@ log = logging.getLogger("nse-fno.kotak-feed")
 
 
 class KotakFeed:
-    def __init__(self, client, instruments, queue, max_pending_callbacks=32768, subscription_batch_size=50):
+    def __init__(self, client, instruments, queue, max_pending_callbacks=32768):
         self.client = client
         self.instruments = list(instruments)
-        self.subscription_batch_size = max(1, int(subscription_batch_size))
         self.queue = queue
         self._symbol_by_token = {str(x["security_id"]): x["symbol"] for x in self.instruments}
         # Kotak accepts both numeric cash-master tokens and display names for indices.
@@ -32,6 +31,7 @@ class KotakFeed:
         self.subscription_requested = threading.Event()
         self.subscription_ack_count = 0
         self.subscription_ack_status = None
+        self.first_tick_count = 0
         self.subscription_error = None
         self.dropped_ticks = 0
         self.tick_count = 0
@@ -100,9 +100,9 @@ class KotakFeed:
         async with self.client.create_websocket() as ws:
             self._ws = ws
             self.connected.set()
-            # Keep the full 100-symbol universe while respecting Kotak's per-request limit.
-            for offset in range(0, len(stock_tokens), self.subscription_batch_size):
-                await ws.subscribe_scrips(stock_tokens[offset:offset + self.subscription_batch_size])
+            # SFeed batches all tokens in one frame; 100 is below the 3,000-token cap.
+            if stock_tokens:
+                await ws.subscribe_scrips(stock_tokens)
             if index_tokens:
                 # Kotak SFeed has a distinct subscribeIndices event and SFeedIndex
                 # message type. Keep this separate from ordinary touch-line scrips.
@@ -110,9 +110,16 @@ class KotakFeed:
                 if not callable(subscribe_index):
                     raise RuntimeError("Installed Kotak SDK lacks SFeed subscribe_index support")
                 await subscribe_index(index_tokens)
-            self.subscription_requested.set()
+            # SDK subscribe methods wait for the server acknowledgement (up to ack_wait_timeout).
+            trading_symbols = getattr(ws, "trading_symbols", {}) or {}
+            ack_count = len(trading_symbols) if hasattr(trading_symbols, "__len__") else 0
+            subscription_count = getattr(ws, "subscription_count", None)
             with self._lock:
-                self.subscription_ack_status = "subscription_sent"
+                self.subscription_ack_count = ack_count
+                self.subscription_ack_status = "ack_received" if ack_count else "ack_not_observed"
+            self.subscription_requested.set()
+            log.info("Kotak SFeed subscription calls completed: stocks=%d indices=%d ack_symbols=%d subscription_count=%s",
+                     len(stock_tokens), len(index_tokens), ack_count, subscription_count)
             async for message in ws:
                 if self._stop.is_set():
                     break
@@ -150,9 +157,8 @@ class KotakFeed:
                     self.last_tick_monotonic = time.monotonic()
                     self._symbol_tick_counts[symbol] = self._symbol_tick_counts.get(symbol, 0) + 1
                     self._symbol_last_tick_epoch[symbol] = epoch
-                    if self.subscription_ack_count == 0:
-                        self.subscription_ack_count = 1
-                        self.subscription_ack_status = "first_tick_received"
+                    if self.first_tick_count == 0:
+                        self.first_tick_count = 1
                         self.last_subscription_ok_epoch = epoch
                 if not self._pending.acquire(blocking=False):
                     self._record_drop()
@@ -177,7 +183,7 @@ class KotakFeed:
             if not self._stop.is_set():
                 self.subscription_error = f"{type(exc).__name__}: {str(exc)[:180]}"
                 self.last_disconnect_reason = self.subscription_error
-                log.error("Kotak SFeed stopped: %s", type(exc).__name__)
+                log.exception("Kotak SFeed stopped: %s", self.subscription_error)
         finally:
             self.connected.clear()
             pending = asyncio.all_tasks(loop)
@@ -188,6 +194,23 @@ class KotakFeed:
             loop.close()
             self._feed_loop = None
             self._feed_task = None
+
+    async def wait_until_subscribed(self, timeout=45, poll_interval=0.05):
+        """Wait for SDK subscribe calls to finish, or surface the real failure."""
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while True:
+            if self.subscription_error:
+                raise RuntimeError(f"Kotak SFeed startup failed: {self.subscription_error}")
+            if self.subscription_requested.is_set():
+                return self.metrics()
+            thread = self._thread
+            if thread is not None and not thread.is_alive() and not self.connected.is_set():
+                raise RuntimeError("Kotak SFeed worker exited before subscriptions completed")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stage = "subscription acknowledgement" if self.connected.is_set() else "WebSocket connection"
+                raise TimeoutError(f"Timed out waiting for Kotak SFeed {stage} after {timeout}s")
+            await asyncio.sleep(min(float(poll_interval), remaining))
 
     def start(self, loop):
         self._loop = loop
@@ -201,6 +224,7 @@ class KotakFeed:
             self.reconnect_count += 1
             self.subscription_ack_count = 0
             self.subscription_ack_status = None
+            self.first_tick_count = 0
             self.subscription_error = None
             self.last_tick_epoch = None
             self.last_tick_monotonic = None
@@ -238,8 +262,9 @@ class KotakFeed:
                 "subscription_requested": self.subscription_requested.is_set(),
                 "subscription_ack_count": self.subscription_ack_count,
                 "subscription_ack_status": self.subscription_ack_status,
-                "first_tick_count": self.subscription_ack_count,
-                "subscription_status": self.subscription_ack_status,
+                "first_tick_count": self.first_tick_count,
+                "subscription_status": ("first_tick_received" if self.first_tick_count else
+                                        "subscription_call_completed" if self.subscription_requested.is_set() else None),
                 "first_tick_epoch": self.last_subscription_ok_epoch,
                 "subscription_error": self.subscription_error,
                 "reconnect_count": self.reconnect_count,
