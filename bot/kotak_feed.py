@@ -11,9 +11,10 @@ log = logging.getLogger("nse-fno.kotak-feed")
 
 
 class KotakFeed:
-    def __init__(self, client, instruments, queue, max_pending_callbacks=32768):
+    def __init__(self, client, instruments, queue, max_pending_callbacks=32768, subscription_batch_size=50):
         self.client = client
         self.instruments = list(instruments)
+        self.subscription_batch_size = max(1, int(subscription_batch_size))
         self.queue = queue
         self._symbol_by_token = {str(x["security_id"]): x["symbol"] for x in self.instruments}
         # Kotak accepts both numeric cash-master tokens and display names for indices.
@@ -99,8 +100,9 @@ class KotakFeed:
         async with self.client.create_websocket() as ws:
             self._ws = ws
             self.connected.set()
-            if stock_tokens:
-                await ws.subscribe_scrips(stock_tokens)
+            # Keep the full 100-symbol universe while respecting Kotak's per-request limit.
+            for offset in range(0, len(stock_tokens), self.subscription_batch_size):
+                await ws.subscribe_scrips(stock_tokens[offset:offset + self.subscription_batch_size])
             if index_tokens:
                 # Kotak SFeed has a distinct subscribeIndices event and SFeedIndex
                 # message type. Keep this separate from ordinary touch-line scrips.
