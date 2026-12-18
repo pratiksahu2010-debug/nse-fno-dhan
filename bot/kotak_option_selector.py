@@ -8,6 +8,8 @@ import logging
 import math
 import time
 
+from bot.kotak_quotes import quote_rows
+
 log = logging.getLogger("nse-fno.kotak-options")
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -153,8 +155,12 @@ class KotakOptionSelector:
             self.last_rejections["empty_option_chain"] = 1
             return None
         tokens = [{"instrument_token": item[2], "exchange_segment": "nse_fo"} for item in parsed]
-        quote_rows = self.client.quotes(instrument_tokens=tokens, quote_type="all")
-        quote_by_token = {str(q.get("exchange_token")): q for q in (quote_rows or []) if isinstance(q, dict)}
+        quote_response = self.client.quotes(instrument_tokens=tokens, quote_type="all")
+        quote_rows_by_token = quote_rows(quote_response, context="Kotak option quote request")
+        quote_by_token = {
+            str(q.get("exchange_token") or q.get("instrument_token") or ""): q
+            for q in quote_rows_by_token
+        }
         candidates = []
         common = chain.get("common_data") or {}
         try:
