@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import date
 
 import pytest
 
@@ -86,7 +87,7 @@ def test_backfill_derives_daily_ohlc_from_one_intraday_request():
     assert client.calls == 1
     assert len(intraday) == 3
     assert len(daily) == 2
-    thursday = daily.loc[daily.index.date == time.strptime("2026-12-17", "%Y-%m-%d")[:3]]
+    thursday = daily.loc[daily.index.date == date(2026, 12, 17)]
     assert len(thursday) == 1
     row = thursday.iloc[0]
     assert row["open"] == 100
