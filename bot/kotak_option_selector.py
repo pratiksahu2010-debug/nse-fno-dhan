@@ -6,6 +6,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import logging
 import math
+import threading
 import time
 
 from bot.kotak_quotes import quote_rows
@@ -53,7 +54,8 @@ def validate_candidate(candidate, max_spread_pct=2.0, min_volume=1000, min_oi=50
 class KotakOptionSelector:
     def __init__(self, consumer_key, token, underlying_map, lot_size_by_id,
                  option_symbol_by_id=None, expiry_by_underlying=None,
-                 max_spread_pct=2.0, min_volume=1000, min_oi=5000, client=None):
+                 max_spread_pct=2.0, min_volume=1000, min_oi=5000, client=None,
+                 min_api_interval=3.2):
         if client is None:
             from neo_api_client import NeoAPI
             client = NeoAPI(consumer_key=consumer_key, environment="prod")
@@ -68,6 +70,57 @@ class KotakOptionSelector:
         self._expiry_cache = {}
         self._chain_cache = {}
         self.last_rejections = {}
+        self.min_api_interval = max(0.0, float(min_api_interval))
+        self._api_lock = threading.Lock()
+        self._last_api_call = 0.0
+
+    def _api_call(self, method, *args, **kwargs):
+        """Serialize market-data calls and enforce the observed broker cooldown safely."""
+        from bot.ratelimit import classify, gate, parse_retry_after
+
+        with self._api_lock:
+            gate.check("kotak_market_data")
+            wait = self.min_api_interval - (time.monotonic() - self._last_api_call)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_api_call = time.monotonic()
+            try:
+                response = method(*args, **kwargs)
+            except Exception as exc:
+                rate_kind = classify(message=str(exc))
+                if rate_kind:
+                    raise gate.hit("kotak_market_data", rate_kind,
+                                   detail=str(exc)[:240]) from exc
+                raise
+
+            if isinstance(response, dict):
+                fault = response.get("fault") if isinstance(response.get("fault"), dict) else {}
+                error_obj = response.get("error") if isinstance(response.get("error"), dict) else {}
+                code = (response.get("code") or response.get("status_code")
+                        or fault.get("code") or error_obj.get("code"))
+                detail = (response.get("emsg") or response.get("message")
+                          or fault.get("description") or fault.get("message")
+                          or error_obj.get("message") or response.get("error"))
+                status = str(response.get("stat") or response.get("status") or "").lower()
+                rate_kind = classify(code=code, message=detail, status=code)
+                if rate_kind:
+                    rate_info = response.get("rateLimit") or response.get("rate_limit") or {}
+                    retry_value = None
+                    if isinstance(rate_info, dict):
+                        retry_value = (rate_info.get("Retry-After") or rate_info.get("retry-after")
+                                       or rate_info.get("retry_after"))
+                    retry_after = parse_retry_after(retry_value)
+                    raise gate.hit("kotak_market_data", rate_kind, retry_after=retry_after,
+                                   http_status=code, detail=str(detail or "broker rate limit")[:240])
+                if (fault or error_obj or response.get("error") or response.get("Error")
+                        or response.get("Error Message")
+                        or status in {"not_ok", "error", "failed", "failure"}):
+                    raise RuntimeError(
+                        f"Kotak market-data API error (code={code or 'unknown'}): "
+                        f"{str(detail or status or 'unknown error')[:240]}"
+                    )
+            gate.ok("kotak_market_data")
+            return response
 
     def _expiry(self, symbol):
         now = time.time()
@@ -88,7 +141,8 @@ class KotakOptionSelector:
             if not details:
                 self.last_rejections["underlying_not_mapped"] = 1
                 return None
-            response = self.client.expiries(
+            response = self._api_call(
+                self.client.expiries,
                 exchange="nse_fo", underlying=details["underlying"], instrument_type="option"
             )
             data = response.get("expiries") if isinstance(response, dict) else None
@@ -114,7 +168,8 @@ class KotakOptionSelector:
         if cached and cached[0] > now:
             return cached[1]
         details = self.underlying_map[symbol]
-        response = self.client.option_chain(
+        response = self._api_call(
+            self.client.option_chain,
             exchange="nse_fo", underlying=details["underlying"],
             expiry=expiry, instrument_type="option", count=40
         )
@@ -155,7 +210,7 @@ class KotakOptionSelector:
             self.last_rejections["empty_option_chain"] = 1
             return None
         tokens = [{"instrument_token": item[2], "exchange_segment": "nse_fo"} for item in parsed]
-        quote_response = self.client.quotes(instrument_tokens=tokens, quote_type="all")
+        quote_response = self._api_call(self.client.quotes, instrument_tokens=tokens, quote_type="all")
         quote_rows_by_token = quote_rows(quote_response, context="Kotak option quote request")
         quote_by_token = {
             str(q.get("exchange_token") or q.get("instrument_token") or ""): q
