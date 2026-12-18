@@ -103,6 +103,27 @@ def _telegram_status(**values):
     update_runtime(telegram={**(runtime_snapshot().get("telegram") or {}), **values})
 
 
+async def _backfill_symbol(history, symbol, instrument, sleep_fn=None):
+    """Retry the same symbol after a broker cooldown without losing prior backfill progress."""
+    sleep = sleep_fn or asyncio.sleep
+    attempts = 0
+    while True:
+        try:
+            return await asyncio.to_thread(history.backfill, symbol, instrument)
+        except Exception as exc:
+            limited = find_rate_limit(exc)
+            if not limited:
+                raise
+            attempts += 1
+            delay = max(1.0, limited.remaining + 1.0)
+            log.warning(
+                "Kotak history rate limit for %s; preserving completed symbols and retrying this symbol "
+                "after %.0fs (attempt=%d)",
+                symbol, delay, attempts,
+            )
+            await sleep(delay)
+
+
 async def _deliver_pending(db, telegram):
     item = await asyncio.to_thread(db.claim_outbox)
     if not item:
@@ -373,7 +394,7 @@ async def _scan(cfg, db):
                        symbols=len(symbols), last_heartbeat_at=datetime.now(IST).isoformat(),
                        last_error_type=None, retry_in_seconds=None)
 
-        history = KotakHistory(kotak_client, min_interval=1.0)
+        history = KotakHistory(kotak_client, min_interval=3.2)
         candles = CandleBuilder(max_history=500)
         levels_by_symbol = {}
         failed_history = []
@@ -386,7 +407,7 @@ async def _scan(cfg, db):
             update_runtime(state="initializing", symbols=len(symbols))
             _publish_feed(feed)
             try:
-                intraday, daily = await asyncio.to_thread(history.backfill, symbol, instrument_map[symbol])
+                intraday, daily = await _backfill_symbol(history, symbol, instrument_map[symbol])
                 if not intraday.empty:
                     candles.seed(symbol, intraday.reset_index(names="time").to_dict("records"))
                 today = datetime.now(IST).date()
