@@ -15,7 +15,7 @@ log = logging.getLogger("nse-fno.kotak-history")
 
 
 class KotakHistory:
-    def __init__(self, client, min_interval=0.25):
+    def __init__(self, client, min_interval=1.0):
         self.client = client
         self.min_interval = float(min_interval)
         self._last_call = 0.0
@@ -37,11 +37,31 @@ class KotakHistory:
             neosymbol=f"{instrument['exchange_segment']}|{instrument['security_id']}",
             interval=interval, from_date=start.isoformat(), to_date=end.isoformat()
         )
-        if not isinstance(response, dict) or response.get("status") != "success":
-            status = str((response or {}).get("status") if isinstance(response, dict) else "invalid")
-            if status.lower() in {"error", "not_ok"}:
-                raise RuntimeError("Kotak historical data returned an unsuccessful response")
-            raise RuntimeError("Kotak historical data returned an invalid response")
+        if not isinstance(response, dict) or str(response.get("status", "")).lower() != "success":
+            payload = response if isinstance(response, dict) else {}
+            fault = payload.get("fault") if isinstance(payload.get("fault"), dict) else {}
+            error_obj = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+            code = (payload.get("code") or payload.get("status_code")
+                    or fault.get("code") or error_obj.get("code"))
+            detail = (payload.get("message") or payload.get("emsg")
+                      or fault.get("description") or fault.get("message")
+                      or error_obj.get("message") or payload.get("error")
+                      or payload.get("status") or "invalid response")
+            from bot.ratelimit import classify, gate, parse_retry_after
+            rate_kind = classify(code=code, message=detail, status=code)
+            if rate_kind:
+                rate_headers = payload.get("rateLimit") or payload.get("rate_limit") or {}
+                retry_value = None
+                if isinstance(rate_headers, dict):
+                    retry_value = (rate_headers.get("Retry-After")
+                                   or rate_headers.get("retry-after")
+                                   or rate_headers.get("retry_after"))
+                retry_after = parse_retry_after(retry_value)
+                raise gate.hit("kotak_history", rate_kind, retry_after=retry_after,
+                               detail=str(detail)[:240])
+            raise RuntimeError(
+                f"Kotak historical data API error (code={code or \"unknown\"}): {str(detail)[:240]}"
+            )
         rows = ((response.get("data") or {}).get("candles") or [])
         columns = ["open", "high", "low", "close", "volume"]
         if not rows:
