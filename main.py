@@ -341,15 +341,18 @@ async def _scan(cfg, db):
         feed_instruments = [instrument_map[symbol] for symbol in symbols]
         feed = KotakFeed(kotak_client, feed_instruments, queue)
         feed.start(asyncio.get_running_loop())
-        connected = await asyncio.wait_for(asyncio.to_thread(feed.connected.wait, 30), timeout=35)
-        startup_error = feed.metrics().get("subscription_error")
-        if not connected or not feed.subscription_requested.is_set() or startup_error:
+        try:
+            startup_metrics = await feed.wait_until_subscribed(timeout=45)
+        except Exception as exc:
             feed.stop()
-            kind = classify(message=startup_error or "")
+            kind = classify(message=str(exc))
             if kind:
                 raise gate.hit("websocket", kind)
-            raise RuntimeError("Kotak WebSocket did not connect and request the 100-symbol subscription within 30 seconds"
-                               + (f": {startup_error}" if startup_error else ""))
+            raise RuntimeError(f"Kotak WebSocket startup failed: {exc}") from exc
+        log.info("Kotak WebSocket startup confirmed: expected_symbols=%d ack_symbols=%d status=%s",
+                 startup_metrics.get("expected_symbols", 0),
+                 startup_metrics.get("subscription_ack_count", 0),
+                 startup_metrics.get("subscription_status"))
 
         startup_latest = {}
         startup_buffering = True
