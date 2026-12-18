@@ -47,7 +47,7 @@ class KotakHistory:
                 time.sleep(wait)
             self._last_call = time.monotonic()
         from bot.ratelimit import gate
-        gate.check("kotak_history")
+        gate.check("kotak_market_data")
         response = self.client.historical_data(
             neosymbol=self._neosymbol(instrument),
             interval=interval, from_date=start.isoformat(), to_date=end.isoformat()
@@ -72,12 +72,12 @@ class KotakHistory:
                                    or rate_headers.get("retry-after")
                                    or rate_headers.get("retry_after"))
                 retry_after = parse_retry_after(retry_value)
-                raise gate.hit("kotak_history", rate_kind, retry_after=retry_after,
+                raise gate.hit("kotak_market_data", rate_kind, retry_after=retry_after,
                                detail=str(detail)[:240])
             raise RuntimeError(
                 f"Kotak historical data API error (code={code or 'unknown'}): {str(detail)[:240]}"
             )
-        gate.ok("kotak_history")
+        gate.ok("kotak_market_data")
         rows = ((response.get("data") or {}).get("candles") or [])
         columns = ["open", "high", "low", "close", "volume"]
         if not rows:
