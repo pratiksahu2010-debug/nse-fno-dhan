@@ -317,9 +317,10 @@ async def _scan(cfg, db):
         kotak_client = token_manager.get_client()
         masters = await asyncio.to_thread(load_masters, db, cfg.client_id, kotak_client)
         symbols, universe_meta = await asyncio.to_thread(build_universe, cfg.client_id, token, db, masters, kotak_client)
-        if len(symbols) != cfg.subscription_limit:
+        expected_universe_size = 100  # 60 fixed + 40 dynamic; subscription_limit is per request.
+        if len(symbols) != expected_universe_size:
             raise RuntimeError(
-                f"Expected exactly {cfg.subscription_limit} subscribed symbols, got {len(symbols)}"
+                f"Expected exactly {expected_universe_size} universe symbols, got {len(symbols)}"
             )
         update_runtime(universe={k: universe_meta[k] for k in
                                  ("selection_date", "fixed_count", "dynamic_count", "total_count", "source")})
