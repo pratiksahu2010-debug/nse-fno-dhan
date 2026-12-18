@@ -15,7 +15,7 @@ log = logging.getLogger("nse-fno.kotak-history")
 
 
 class KotakHistory:
-    def __init__(self, client, min_interval=1.0):
+    def __init__(self, client, min_interval=3.2):
         self.client = client
         self.min_interval = float(min_interval)
         self._last_call = 0.0
@@ -62,6 +62,7 @@ class KotakHistory:
             raise RuntimeError(
                 f"Kotak historical data API error (code={code or 'unknown'}): {str(detail)[:240]}"
             )
+        gate.ok("kotak_history")
         rows = ((response.get("data") or {}).get("candles") or [])
         columns = ["open", "high", "low", "close", "volume"]
         if not rows:
@@ -89,4 +90,24 @@ class KotakHistory:
         return frame
 
     def backfill(self, symbol, instrument):
-        return self.candles(instrument, "5min"), self.candles(instrument, "D")
+        """Fetch one 5-minute history series and derive daily levels locally.
+
+        The historical endpoint is rate-limited. A single request per symbol
+        avoids doubling the backfill request count for daily OHLC levels.
+        """
+        intraday = self.candles(instrument, "5min")
+        if intraday.empty:
+            daily = pd.DataFrame(
+                columns=["open", "high", "low", "close", "volume"],
+                index=pd.DatetimeIndex([], tz=IST, name="time"),
+            )
+            return intraday, daily
+        daily = intraday.groupby(intraday.index.normalize()).agg({
+            "open": "first",
+            "high": "max",
+            "low": "min",
+            "close": "last",
+            "volume": "sum",
+        }).sort_index()
+        daily.index.name = "time"
+        return intraday, daily
