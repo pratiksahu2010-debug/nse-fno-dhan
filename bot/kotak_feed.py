@@ -142,10 +142,15 @@ class KotakFeed:
                 # when the SDK message does not carry a valid exchange timestamp.
                 raw_ts = (getattr(message, "last_update_time", None)
                           or getattr(message, "last_trade_time", None))
-                if raw_ts is None or int(raw_ts) <= 0:
+                if raw_ts is None:
                     # Do not manufacture exchange freshness from local receipt time.
                     continue
-                epoch = self._epoch(raw_ts)
+                try:
+                    epoch = self._epoch(raw_ts)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    continue
+                if epoch <= 0:
+                    continue
                 tick = {
                     "type": "sf", "symbol": symbol, "ltp": float(price),
                     "volume": getattr(message, "volume_traded_today", None),
@@ -274,6 +279,6 @@ class KotakFeed:
     def is_healthy(self, max_tick_age=120, now=None):
         now = time.time() if now is None else now
         with self._lock:
-            return bool(self.connected.is_set() and self.subscription_ack_status == "first_tick_received"
+            return bool(self.connected.is_set() and self.first_tick_count > 0
                         and self.last_tick_epoch is not None and now - self.last_tick_epoch <= max_tick_age
                         and self.dropped_ticks == 0)
