@@ -11,10 +11,12 @@ import pandas as pd
 import requests
 
 from bot.dhan_universe import FIXED_STOCKS, FIXED_INDEXES
+from bot.kotak_quotes import quote_rows
 
 log = logging.getLogger("nse-fno.kotak-universe")
 IST = ZoneInfo("Asia/Kolkata")
 CACHE_KEY = "kotak_scrip_master_v1"
+QUOTE_BATCH_SIZE = 25  # Kotak currently rejects some requests at exactly 50 symbols.
 
 
 def _clean(value):
@@ -116,16 +118,15 @@ def load_masters(store=None, consumer_key=None, client=None, session=None):
 def _quote_turnover(client, candidates):
     names = list(candidates)
     turnover = {}
-    for offset in range(0, len(names), 50):
-        batch_names = names[offset:offset + 50]
+    for offset in range(0, len(names), QUOTE_BATCH_SIZE):
+        batch_names = names[offset:offset + QUOTE_BATCH_SIZE]
         tokens = [{"instrument_token": candidates[n]["security_id"], "exchange_segment": "nse_cm"}
                   for n in batch_names]
         response = client.quotes(instrument_tokens=tokens, quote_type="all")
-        if not isinstance(response, list):
-            raise RuntimeError("Kotak quote response is not a list")
-        reverse = {candidates[n]["security_id"]: n for n in batch_names}
-        for quote in response:
-            token = str(quote.get("exchange_token") or "")
+        rows = quote_rows(response, context="Kotak cash-market quote batch")
+        reverse = {str(candidates[n]["security_id"]): n for n in batch_names}
+        for quote in rows:
+            token = str(quote.get("exchange_token") or quote.get("instrument_token") or "")
             name = reverse.get(token)
             if not name:
                 continue
@@ -137,7 +138,9 @@ def _quote_turnover(client, candidates):
                     turnover[name] = value
             except (TypeError, ValueError):
                 continue
-        time.sleep(0.05)
+        # Stay comfortably below the documented 25 req/s ceiling.
+        if offset + QUOTE_BATCH_SIZE < len(names):
+            time.sleep(0.05)
     return turnover
 
 
