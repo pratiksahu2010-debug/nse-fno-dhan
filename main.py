@@ -373,7 +373,7 @@ async def _scan(cfg, db):
                        symbols=len(symbols), last_heartbeat_at=datetime.now(IST).isoformat(),
                        last_error_type=None, retry_in_seconds=None)
 
-        history = KotakHistory(kotak_client, min_interval=0.25)
+        history = KotakHistory(kotak_client, min_interval=1.0)
         candles = CandleBuilder(max_history=500)
         levels_by_symbol = {}
         failed_history = []
