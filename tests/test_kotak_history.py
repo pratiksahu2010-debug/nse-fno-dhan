@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from bot.kotak_history import KotakHistory
+from bot.kotak_market_data import KotakHistory
 from bot.ratelimit import RateLimitedError
 from main import _backfill_symbol
 
@@ -35,8 +35,8 @@ def test_historical_rate_limit_is_raised_and_carries_retry_after(monkeypatch):
     with pytest.raises(RateLimitedError, match="too many request received"):
         history.candles({"exchange_segment": "nse_cm", "security_id": "1333"})
 
-    assert calls[0] == ("check", "kotak_history")
-    assert calls[1][0:4] == ("hit", "kotak_history", "429", 120.0)
+    assert calls[0] == ("check", "kotak_market_data")
+    assert calls[1][0:4] == ("hit", "kotak_market_data", "429", 120.0)
 
 
 def test_historical_success_parses_documented_candle_rows():
@@ -104,7 +104,7 @@ def test_backfill_retries_same_symbol_after_rate_limit_without_restart():
         def backfill(self, symbol, instrument):
             self.calls += 1
             if self.calls == 1:
-                raise RateLimitedError("kotak_history", "429", time.time() + 0.1, "cooldown")
+                raise RateLimitedError("kotak_market_data", "429", time.time() + 0.1, "cooldown")
             return "intraday", "daily"
 
     delays = []
