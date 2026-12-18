@@ -1,9 +1,11 @@
+import asyncio
 import time
 
 import pytest
 
 from bot.kotak_history import KotakHistory
 from bot.ratelimit import RateLimitedError
+from main import _backfill_symbol
 
 
 def test_historical_rate_limit_is_raised_and_carries_retry_after(monkeypatch):
@@ -57,3 +59,67 @@ def test_historical_success_parses_documented_candle_rows():
     assert list(frame.columns) == ["open", "high", "low", "close", "volume"]
     assert len(frame) == 2
     assert frame.iloc[-1]["close"] == 102
+
+
+def test_backfill_derives_daily_ohlc_from_one_intraday_request():
+    class Client:
+        calls = 0
+
+        def historical_data(self, **kwargs):
+            self.calls += 1
+            return {
+                "status": "success",
+                "data": {
+                    "candles": [
+                        ["2026-12-16T09:15:00+0530", 95, 98, 94, 97, 4000, None],
+                        ["2026-12-17T09:15:00+0530", 100, 102, 99, 101, 5000, None],
+                        ["2026-12-17T09:20:00+0530", 101, 103, 100, 102, 6000, None],
+                    ]
+                },
+            }
+
+    client = Client()
+    intraday, daily = KotakHistory(client, min_interval=0).backfill(
+        "NSE:RELIANCE-EQ",
+        {"exchange_segment": "nse_cm", "security_id": "1333"},
+    )
+    assert client.calls == 1
+    assert len(intraday) == 3
+    assert len(daily) == 2
+    thursday = daily.loc[daily.index.date == time.strptime("2026-12-17", "%Y-%m-%d")[:3]]
+    assert len(thursday) == 1
+    row = thursday.iloc[0]
+    assert row["open"] == 100
+    assert row["high"] == 103
+    assert row["low"] == 99
+    assert row["close"] == 102
+    assert row["volume"] == 11000
+
+
+def test_backfill_retries_same_symbol_after_rate_limit_without_restart():
+    class History:
+        calls = 0
+
+        def backfill(self, symbol, instrument):
+            self.calls += 1
+            if self.calls == 1:
+                raise RateLimitedError("kotak_history", "429", time.time() + 0.1, "cooldown")
+            return "intraday", "daily"
+
+    delays = []
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+
+    history = History()
+    result = asyncio.run(
+        _backfill_symbol(
+            history, "NSE:RELIANCE-EQ",
+            {"exchange_segment": "nse_cm", "security_id": "1333"},
+            sleep_fn=fake_sleep,
+        )
+    )
+    assert result == ("intraday", "daily")
+    assert history.calls == 2
+    assert len(delays) == 1
+    assert delays[0] >= 1.0
