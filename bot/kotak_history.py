@@ -21,6 +21,21 @@ class KotakHistory:
         self._last_call = 0.0
         self._lock = threading.Lock()
 
+    @staticmethod
+    def _neosymbol(instrument):
+        segment = str(instrument.get("exchange_segment") or "nse_cm")
+        if str(instrument.get("instrument_type", "")).upper() == "INDEX":
+            names = {"NIFTY": "Nifty 50", "BANKNIFTY": "Nifty Bank"}
+            underlying = str(instrument.get("underlying") or "").upper()
+            name = names.get(underlying)
+            if not name:
+                raise RuntimeError(f"Unsupported Kotak index history instrument: {underlying or 'missing'}")
+            return f"{segment}|{name}"
+        token = str(instrument.get("security_id") or "").strip()
+        if not token:
+            raise RuntimeError("Kotak history instrument is missing its numeric security token")
+        return f"{segment}|{token}"
+
     def candles(self, instrument, interval="5min", start=None, end=None):
         now = datetime.now(IST)
         end = end or now.date()
@@ -34,7 +49,7 @@ class KotakHistory:
         from bot.ratelimit import gate
         gate.check("kotak_history")
         response = self.client.historical_data(
-            neosymbol=f"{instrument['exchange_segment']}|{instrument['security_id']}",
+            neosymbol=self._neosymbol(instrument),
             interval=interval, from_date=start.isoformat(), to_date=end.isoformat()
         )
         if not isinstance(response, dict) or str(response.get("status", "")).lower() != "success":
