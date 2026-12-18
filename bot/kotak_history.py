@@ -60,7 +60,7 @@ class KotakHistory:
                 raise gate.hit("kotak_history", rate_kind, retry_after=retry_after,
                                detail=str(detail)[:240])
             raise RuntimeError(
-                f"Kotak historical data API error (code={code or \"unknown\"}): {str(detail)[:240]}"
+                f"Kotak historical data API error (code={code or 'unknown'}): {str(detail)[:240]}"
             )
         rows = ((response.get("data") or {}).get("candles") or [])
         columns = ["open", "high", "low", "close", "volume"]
