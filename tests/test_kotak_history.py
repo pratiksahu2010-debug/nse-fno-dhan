@@ -124,3 +124,22 @@ def test_backfill_retries_same_symbol_after_rate_limit_without_restart():
     assert history.calls == 2
     assert len(delays) == 1
     assert delays[0] >= 1.0
+
+
+@pytest.mark.parametrize(
+    ("underlying", "expected"),
+    [("NIFTY", "nse_cm|Nifty 50"), ("BANKNIFTY", "nse_cm|Nifty Bank")],
+)
+def test_index_history_uses_exact_kotak_index_name(underlying, expected):
+    class Client:
+        def historical_data(self, **kwargs):
+            assert kwargs["neosymbol"] == expected
+            return {"status": "success", "data": {"candles": []}}
+
+    history = KotakHistory(Client(), min_interval=0)
+    history.candles({
+        "exchange_segment": "nse_cm",
+        "security_id": "26000",
+        "instrument_type": "INDEX",
+        "underlying": underlying,
+    })
