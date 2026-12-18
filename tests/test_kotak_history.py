@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from bot.kotak_market_data import KotakHistory
+from bot.kotak_history import KotakHistory
 from bot.ratelimit import RateLimitedError
 from main import _backfill_symbol
 
