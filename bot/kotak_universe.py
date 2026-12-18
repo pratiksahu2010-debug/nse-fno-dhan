@@ -122,7 +122,15 @@ def _quote_turnover(client, candidates):
         batch_names = names[offset:offset + QUOTE_BATCH_SIZE]
         tokens = [{"instrument_token": candidates[n]["security_id"], "exchange_segment": "nse_cm"}
                   for n in batch_names]
-        response = client.quotes(instrument_tokens=tokens, quote_type="all")
+        from bot.ratelimit import classify, gate
+        gate.check("kotak_market_data")
+        try:
+            response = client.quotes(instrument_tokens=tokens, quote_type="all")
+        except Exception as exc:
+            rate_kind = classify(message=str(exc))
+            if rate_kind:
+                raise gate.hit("kotak_market_data", rate_kind, detail=str(exc)[:240]) from exc
+            raise
         rows = quote_rows(response, context="Kotak cash-market quote batch")
         reverse = {str(candidates[n]["security_id"]): n for n in batch_names}
         for quote in rows:
@@ -138,9 +146,9 @@ def _quote_turnover(client, candidates):
                     turnover[name] = value
             except (TypeError, ValueError):
                 continue
-        # Stay comfortably below the documented 25 req/s ceiling.
+        # Share the conservative market-data cadence used by historical/option APIs.
         if offset + QUOTE_BATCH_SIZE < len(names):
-            time.sleep(0.05)
+            time.sleep(3.2)
     return turnover
 
 
